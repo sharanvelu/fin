@@ -10,6 +10,7 @@ exception (a bug) still propagates as a traceback rather than being masked.
 from __future__ import annotations
 
 import functools
+import sys
 from typing import Any, Callable
 
 from fincli.app import EXIT_SYSTEM, EXIT_USER
@@ -54,34 +55,51 @@ def handle_errors(func: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        # Imported here so this module has no hard dependency on the docker SDK
-        # at import time (keeps unit tests light).
-        from docker import errors as derr
-
-        from fincli.ui.console import error
-
+        # Neither the docker SDK (~60-90 ms, pulls in requests/urllib3) nor
+        # Rich is imported up front: commands that never touch Docker
+        # (version, help, config, ...) must not pay for them.
         try:
             return func(*args, **kwargs)
         except FinError as exc:
+            from fincli.ui.console import error
+
             error(exc.message, title=exc.title)
             raise SystemExit(exc.exit_code)
-        except derr.NotFound as exc:
-            error(_clean_docker_message(exc), title="Not Found")
-            raise SystemExit(EXIT_USER)
-        except derr.APIError as exc:
-            error(_clean_docker_message(exc), title="Docker API Error")
-            raise SystemExit(EXIT_SYSTEM)
-        except derr.DockerException:
-            error(
-                "Could not connect to Docker. Is Docker running?",
-                title="Docker Unavailable",
-            )
-            raise SystemExit(EXIT_SYSTEM)
         except KeyboardInterrupt:
+            from fincli.ui.console import error
+
             error("Interrupted.", title="Cancelled")
             raise SystemExit(EXIT_USER)
+        except Exception as exc:
+            _render_docker_error(exc)
+            raise
 
     return wrapper
+
+
+def _render_docker_error(exc: Exception) -> None:
+    """Render *exc* and exit if it is a Docker SDK error; else return.
+
+    A Docker SDK exception can only exist if the SDK was already imported, so
+    look it up in ``sys.modules`` rather than importing it here.
+    """
+    derr = sys.modules.get("docker.errors")
+    if derr is None or not isinstance(exc, derr.DockerException):
+        return
+
+    from fincli.ui.console import error
+
+    if isinstance(exc, derr.NotFound):
+        error(_clean_docker_message(exc), title="Not Found")
+        raise SystemExit(EXIT_USER) from None
+    if isinstance(exc, derr.APIError):
+        error(_clean_docker_message(exc), title="Docker API Error")
+        raise SystemExit(EXIT_SYSTEM) from None
+    error(
+        "Could not connect to Docker. Is Docker running?",
+        title="Docker Unavailable",
+    )
+    raise SystemExit(EXIT_SYSTEM) from None
 
 
 def _clean_docker_message(exc: Exception) -> str:

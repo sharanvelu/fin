@@ -185,3 +185,11 @@ plugs directory. Key fixtures in `tests/conftest.py`:
 - **`@handle_errors` raises `SystemExit`.** It catches `FinError` and Docker SDK
   exceptions; don't wrap command bodies in broad `except` that swallows
   `FinError` before it reaches the decorator.
+- **Keep `docker`, `requests` and `rich` out of module-level imports.** Every run
+  imports the resolver, all reserved-command modules, `fincli.help` and every
+  plug, so a top-level `import docker` (~60–90 ms) or `from rich... import`
+  (~15–25 ms) taxes even `fin version`. Import them inside the function that
+  uses them (types go under `TYPE_CHECKING`). `handle_errors` finds Docker
+  exceptions through `sys.modules` rather than importing the SDK. `console` and
+  `err_console` are lazy proxies that build the Rich `Console` on first use:
+  when you hand one to Rich itself (`Live(console=...)`), pass `real_console()`.

@@ -14,10 +14,6 @@ it reads the :class:`~fincli.plugs.base.PlugCommand` plus the owning plug's
 
 from __future__ import annotations
 
-from rich.markup import escape
-from rich.panel import Panel
-from rich.table import Table
-
 from fincli.app import App
 from fincli.core.env import ProjectEnv
 from fincli.ui.console import console
@@ -36,6 +32,11 @@ def wants_help(args: list[str]) -> bool:
 # --------------------------------------------------------------------------- #
 def print_overview() -> None:
     """Render the curated help / command overview (``fin --help``)."""
+    # Rich imported lazily: keeps `import fincli.help` (done on every run) cheap.
+    from rich.markup import escape
+    from rich.panel import Panel
+    from rich.table import Table
+
     from fincli.commands import RESERVED_CANONICAL, load_reserved
 
     load_reserved()
@@ -82,6 +83,10 @@ def print_overview() -> None:
 
 def _print_plug_overview() -> None:
     """List plug-contributed commands grouped by plug, best-effort."""
+    # Rich imported lazily: keeps `import fincli.help` (done on every run) cheap.
+    from rich.markup import escape
+    from rich.table import Table
+
     try:
         from fincli.plugs.loader import load_all
 
@@ -151,6 +156,11 @@ def _print_reserved_help(cmd) -> None:
     legitimately contain ``[...]`` (e.g. ``[asset|all]``); these are escaped so
     Rich does not mistake them for markup tags and silently drop them.
     """
+    # Rich imported lazily: keeps `import fincli.help` (done on every run) cheap.
+    from rich.markup import escape
+    from rich.panel import Panel
+    from rich.table import Table
+
     aliases = (
         f"  [dim](aliases: {escape(', '.join(cmd.aliases))})[/dim]"
         if cmd.aliases
@@ -207,6 +217,11 @@ def _print_reserved_help(cmd) -> None:
 
 def _print_plug_command_help(name: str, env: ProjectEnv) -> bool:
     """Render help for a plug-contributed command. Returns True if found."""
+    # Rich imported lazily: keeps `import fincli.help` (done on every run) cheap.
+    from rich.markup import escape
+    from rich.panel import Panel
+    from rich.table import Table
+
     from fincli.plugs.loader import load_all
 
     try:
