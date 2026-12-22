@@ -26,18 +26,54 @@ def test_fin_image_refs_includes_proxy(monkeypatch, tmp_path):
     assert Config.PROXY_IMAGE in refs
 
 
+def _summary(image_id: str, tags: list[str], created: int = 1781431200) -> dict:
+    """An ``/images/json`` list entry (Created is a Unix timestamp there)."""
+    return {"Id": image_id, "RepoTags": tags, "Size": 1024, "Created": created}
+
+
+def _use_real_image_models(patch_docker):
+    from docker.models.images import Image
+
+    patch_docker.images.prepare_model.side_effect = lambda attrs: Image(attrs)
+
+
 def test_fin_images_filters_to_wanted(monkeypatch, patch_docker, tmp_path):
     monkeypatch.setattr(
         im, "_fin_image_refs", lambda: {"mysql:8.0", Config.PROXY_IMAGE}
     )
-    wanted = make_fake_image(tags=["mysql:8.0"])
-    other = make_fake_image(tags=["nginx:latest"])
-    repo_match = make_fake_image(tags=["mysql:5.7"])  # repo matches "mysql"
-    patch_docker.images.list.return_value = [wanted, other, repo_match]
-    result = im._fin_images()
-    assert wanted in result
-    assert repo_match in result
-    assert other not in result
+    _use_real_image_models(patch_docker)
+    patch_docker.api.images.return_value = [
+        _summary("sha256:aaa", ["mysql:8.0"]),
+        _summary("sha256:bbb", ["nginx:latest"]),
+        _summary("sha256:ccc", ["mysql:5.7"]),  # repo matches "mysql"
+    ]
+    result = {img.id for img in im._fin_images()}
+    assert result == {"sha256:aaa", "sha256:ccc"}
+
+
+def test_fin_images_one_filtered_list_call_no_per_image_inspect(
+    monkeypatch, patch_docker
+):
+    monkeypatch.setattr(im, "_fin_image_refs", lambda: {"mysql:8.0", "traefik:v3.6"})
+    _use_real_image_models(patch_docker)
+    patch_docker.api.images.return_value = [_summary("sha256:aaa", ["mysql:8.0"])]
+    im._fin_images()
+    patch_docker.api.images.assert_called_once_with(
+        filters={"reference": ["mysql", "traefik"]}
+    )
+    patch_docker.images.list.assert_not_called()
+    patch_docker.images.get.assert_not_called()
+    patch_docker.api.inspect_image.assert_not_called()
+
+
+def test_fin_images_converts_created_timestamp_to_iso(monkeypatch, patch_docker):
+    monkeypatch.setattr(im, "_fin_image_refs", lambda: {"mysql:8.0"})
+    _use_real_image_models(patch_docker)
+    patch_docker.api.images.return_value = [
+        _summary("sha256:aaa", ["mysql:8.0"], created=1781431200)
+    ]
+    (img,) = im._fin_images()
+    assert img.attrs["Created"] == "2026-06-14T10:00:00Z"
 
 
 # --------------------------------------------------------------------------- #

@@ -8,11 +8,11 @@ restarting/created.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
-from rich.console import Group
-from rich.rule import Rule
-from rich.table import Table
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from rich.console import Group
+    from rich.table import Table
 
 from fincli.config import Config
 
@@ -277,6 +277,9 @@ def render_grouped_containers(
     stats: dict[str, dict[str, str]] | None = None,
 ) -> Group:
     """Return a Rich renderable: red section rules followed by their tables."""
+    from rich.console import Group
+    from rich.rule import Rule
+
     parts: list[Any] = []
     for header, table in make_grouped_container_tables(containers, stats=stats):
         parts.append(Rule(f"[bold red]{header}[/bold red]", style="red"))
@@ -296,6 +299,8 @@ def _build_container_table(
     *widths* is given, each column is pinned to that width so multiple section
     tables align; otherwise columns auto-size to their own content.
     """
+    from rich.table import Table
+
     cols = _columns(_show_stats(stats))
     table = Table(header_style="bold cyan", expand=False)
     for i, (header, opts) in enumerate(cols):
@@ -326,6 +331,8 @@ def make_container_table(
     *stats* optionally maps a container id to a dict with ``cpu`` and ``mem``
     strings; columns are shown as ``-`` when stats are unavailable.
     """
+    from rich.table import Table
+
     table = Table(title=title, header_style="bold cyan", expand=False)
     table.add_column("ID", style="dim", no_wrap=True)
     table.add_column("Name", style="bold")
@@ -365,6 +372,8 @@ def make_image_table(images: Iterable[Any], *, title: str | None = None) -> Tabl
 
     Columns: Repository, Tag, ID, Size, Created.
     """
+    from rich.table import Table
+
     table = Table(title=title, header_style="bold cyan", expand=False)
     table.add_column("Repository", style="bold")
     table.add_column("Tag", style="magenta")

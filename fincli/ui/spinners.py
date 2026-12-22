@@ -16,7 +16,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Sequence
 
-from fincli.ui.console import console
+from fincli.ui.console import console, real_console
 
 
 @contextmanager
@@ -51,7 +51,7 @@ def live_panel(
             expand=False,
         )
 
-    with Live(render(), console=console, refresh_per_second=8) as live:
+    with Live(render(), console=real_console(), refresh_per_second=8) as live:
 
         def add(line: str) -> None:
             lines.append(line)
@@ -89,7 +89,7 @@ def live_checklist(
             expand=False,
         )
 
-    with Live(render(), console=console, refresh_per_second=8) as live:
+    with Live(render(), console=real_console(), refresh_per_second=8) as live:
 
         def set_line(item: str, line: str) -> None:
             states[item] = line
