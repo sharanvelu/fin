@@ -320,9 +320,13 @@ type, with what commands" without importing every plug on every invocation.
 ### Plug versions
 
 Each released plug version is pinned by a `<plug>/<version>` git tag in
-fin-plugs, pointing at the last commit that declared that version. fin-plugs CI
+fin-plugs. An asset plug's version is its pinned image's version (`redis`
+`8.12.2` runs `redis:8.12.2-alpine`); a plug-only change adds a `-N` revision
+(`8.12.2-1`); app plugs whose image comes from `.env` keep their own semver.
+Versions are dotted numbers plus an optional revision, compared numerically
+(`8.12.2` < `8.12.2-1` < `8.12.3`); fin-plugs CI enforces the scheme. It also
 tags new versions as they reach master, and rejects PRs that change an already
-tagged plug without bumping its version, so a tag's file never changes.
+tagged plug without a new version, so a tag's file never changes.
 `catalog.json` (schema 2) adds per plug `versions` (newest first) and, at the
 top level, `version_files_base_url`
 (`https://raw.githubusercontent.com/sharanvelu/fin-plugs/refs/tags/{name}/{version}`),

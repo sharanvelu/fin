@@ -57,8 +57,10 @@ def _ssl_context() -> ssl.SSLContext:
 
 #: Valid plug names — these become path segments of the raw URL.
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-#: Valid plug versions (X.Y.Z) — also a URL path segment, so kept strict.
-_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+#: Valid plug versions — dotted numbers plus an optional ``-<revision>``
+#: (``8.12.2``, ``19.0``, ``8.12.2-1``). Asset plugs carry their image's
+#: version; also a URL path segment, so kept strict.
+_VERSION_RE = re.compile(r"^\d+(\.\d+)*(-[1-9]\d*)?$")
 
 
 def plug_url(name: str) -> str:
@@ -83,21 +85,26 @@ def validate_name(name: str) -> str:
 
 
 def validate_version(version: str) -> str:
-    """Return *version* if it is a legal X.Y.Z plug version, else raise."""
+    """Return *version* if it is a legal plug version, else raise."""
     if not _VERSION_RE.match(version):
         raise FinError(
-            f"'{version}' is not a valid plug version — use X.Y.Z (e.g. '1.1.0').",
+            f"'{version}' is not a valid plug version — use dotted numbers with "
+            "an optional -N revision (e.g. '8.12.2' or '8.12.2-1').",
             title="Invalid Argument",
         )
     return version
 
 
-def version_key(version: str) -> tuple[int, ...]:
-    """Sort key for versions: numeric X.Y.Z, malformed ones sorting first."""
+def version_key(version: str) -> tuple[tuple[int, ...], int]:
+    """Sort key: numeric base, then revision (8.12.2 < 8.12.2-1 < 8.12.3).
+
+    Malformed versions sort first.
+    """
+    base, _, revision = version.partition("-")
     try:
-        return tuple(int(part) for part in version.split("."))
+        return tuple(int(part) for part in base.split(".")), int(revision or 0)
     except ValueError:
-        return (-1,)
+        return (-1,), 0
 
 
 def _http_get(url: str) -> bytes:

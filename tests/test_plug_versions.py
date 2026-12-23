@@ -121,11 +121,35 @@ def test_available_versions_schema2_sorted_newest_first():
     assert catalog.available_versions(entry) == ["1.10.0", "1.9.0", "1.2.0"]
 
 
+def test_available_versions_orders_revisions():
+    entry = {"version": "8.12.3", "versions": ["8.12.2", "8.12.3", "8.12.2-1", "19.0"]}
+    assert catalog.available_versions(entry) == ["19.0", "8.12.3", "8.12.2-1", "8.12.2"]
+
+
 def test_available_versions_schema1_falls_back_to_current():
     assert catalog.available_versions({"version": "1.0.0"}) == ["1.0.0"]
 
 
-@pytest.mark.parametrize("version", ["1.0", "v1.0.0", "../1.0.0", "1.0.0/x", ""])
+@pytest.mark.parametrize(
+    "version", ["8.12.2", "19.0", "8.12.2-1", "2025.11.1", "2026.12.7", "1.0.0"]
+)
+def test_validate_version_accepts(version):
+    assert catalog.validate_version(version) == version
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "v1.0.0",
+        "../1.0.0",
+        "1.0.0/x",
+        "",
+        "8.12.2-0",
+        "8.12.2-alpine",
+        "latest",
+        "1..2",
+    ],
+)
 def test_validate_version_rejects(version):
     with pytest.raises(FinError):
         catalog.validate_version(version)
