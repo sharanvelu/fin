@@ -47,19 +47,14 @@ TIMEOUT = 15
 
 
 def _ssl_context() -> ssl.SSLContext:
-    """TLS context using certifi's CA bundle when available.
+    """TLS context trusting the OS certificate store (see :mod:`fincli.core.tls`).
 
-    certifi ships transitively with the docker SDK (via requests), so it is
-    present both from source and inside the PyInstaller bundle — and unlike
-    the interpreter's default trust store, it works on macOS Pythons that
-    were installed without system certificates.
+    That is what makes Fin work behind corporate VPNs / TLS-inspecting
+    proxies whose root CA IT installed into the OS, with no setup.
     """
-    try:
-        import certifi
+    from fincli.core.tls import ssl_context
 
-        return ssl.create_default_context(cafile=certifi.where())
-    except ImportError:  # pragma: no cover - certifi is a transitive dep
-        return ssl.create_default_context()
+    return ssl_context()
 
 
 #: Valid plug names — these become path segments of registry URLs.
@@ -152,12 +147,28 @@ def _http_get(url: str) -> bytes:
             title="Network Error",
         ) from exc
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, ssl.SSLCertVerificationError):
+            raise _untrusted_certificate(exc.reason) from exc
         raise FinError(
             f"Could not reach the plug registry at {registry_url()} "
             f"({exc.reason}). Check your internet connection.",
             exit_code=EXIT_SYSTEM,
             title="Network Error",
         ) from exc
+
+
+def _untrusted_certificate(reason: ssl.SSLCertVerificationError) -> FinError:
+    """A certificate failure: usually a proxy whose CA Fin does not trust."""
+    from fincli.core.tls import trust_source
+
+    return FinError(
+        f"The plug registry at {registry_url()} presented a certificate Fin "
+        f"does not trust ({reason.verify_message or reason}). Fin trusts "
+        f"{trust_source()}. Behind a corporate VPN or proxy, save its root CA "
+        f"certificate (.crt or .pem) into {Config.certs_dir()} and retry.",
+        exit_code=EXIT_SYSTEM,
+        title="Certificate Error",
+    )
 
 
 def _error_message(exc: urllib.error.HTTPError) -> str:

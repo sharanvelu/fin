@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import ssl
 import urllib.error
 
 import pytest
@@ -190,3 +191,18 @@ def test_fetch_plug_source_without_download_is_catalog_error(monkeypatch):
     with pytest.raises(FinError, match="no download") as exc:
         catalog.fetch_plug_source("laravel")
     assert exc.value.title == "Catalog Error"
+
+
+def test_http_get_untrusted_certificate_explains_the_fix(monkeypatch):
+    def urlopen(request, timeout=0, context=None):
+        reason = ssl.SSLCertVerificationError(1, "verify failed")
+        reason.verify_message = "self-signed certificate in certificate chain"
+        raise urllib.error.URLError(reason)
+
+    monkeypatch.setattr(catalog.urllib.request, "urlopen", urlopen)
+    with pytest.raises(FinError) as exc:
+        catalog._http_get("https://example.test/x")
+    assert exc.value.title == "Certificate Error"
+    assert "self-signed certificate in certificate chain" in exc.value.message
+    assert str(Config.certs_dir()) in exc.value.message
+    assert "operating system's certificate store" in exc.value.message

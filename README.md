@@ -133,7 +133,7 @@ binary. This needs **Python 3.11+** on your `PATH`.
 ```bash
 git clone https://github.com/sharanvelu/fin.git
 cd fin
-python3 -m pip install --user rich docker         # runtime deps, no virtualenv
+python3 -m pip install --user rich docker truststore         # runtime deps, no virtualenv
 
 # Then either run the module directly…
 python3 -m fincli --help
@@ -617,7 +617,7 @@ uncompiled `.py` loaded at runtime from `~/.fin/plugs`.
 Build a tarball for the current platform:
 
 ```bash
-python3 -m pip install --user pyinstaller rich docker   # build + runtime deps
+python3 -m pip install --user pyinstaller rich docker truststore   # build + runtime deps
 bash packaging/build.sh
 # → dist/fin/                    the onedir tree
 # → dist/fin-<os>-<arch>.tar.gz  the release artifact
