@@ -378,8 +378,7 @@ and a plug command's `--help` shows that plug's authoritative list.
 | `FIN_DATA_DIR` | Per-user data dir (config, registry, certs, plugs). | `~/.fin` |
 | `FIN_PROXY_IMAGE` | Traefik image for the proxy. | `traefik:v3.6` |
 | `FIN_PYTHON` | Force a specific Python interpreter for the launcher. | auto-detected |
-| `FIN_PLUGS_REPO_RAW` | Raw-content base URL `fin plugs install <name>` fetches plug files from (`<base>/plugs/<name>.py`) — point at a fork/mirror. | the official fin-plugs repo, master branch |
-| `FIN_PLUGS_CATALOG_URL` | URL of the `catalog.json` index used by `fin plugs search`. | the fin-plugs latest-release asset |
+| `FIN_PLUGS_REGISTRY_URL` | Base URL of the plug registry that `fin plugs search/install/update` use (`<base>/api/v1/plugs`) — point at a mirror. | `https://fin.sharan.dev` |
 | `DOCKER_HOST` | If set, Fin defers to the Docker SDK's own socket handling. | unset |
 
 > Fixed (not environment-configurable): the network name (`fin`); the registry,
@@ -469,21 +468,23 @@ calls `setup()`. A bad plug logs a warning and is skipped — it never crashes
 Fin.
 
 Catalog plugs come from the official
-[fin-plugs](https://github.com/sharanvelu/fin-plugs) repository — browse it (or
-run `fin plugs search`) for the full, up-to-date list of available plugs.
-`fin plugs install <name>` fetches `plugs/<name>.py` from its
-master branch over plain HTTPS, and `fin plugs search` reads the generated
-`catalog.json` published as an asset of the repo's latest release. Point
-`FIN_PLUGS_REPO_RAW` (plug files) and `FIN_PLUGS_CATALOG_URL` (catalog) at a
-fork/mirror to install from somewhere else.
+[fin-plugs](https://github.com/sharanvelu/fin-plugs) repository, which publishes
+every plug version to the **plug registry** (run `fin plugs search` for the
+full, up-to-date list). `fin plugs search`, `install` and `update` use the
+registry's public API over plain HTTPS: search lists matching plugs with their
+installable versions, and a download is checked against the version's
+published sha256 before it is installed. Point `FIN_PLUGS_REGISTRY_URL` at a
+mirror to install from somewhere else.
 
-**Plug versions.** Every released plug version is pinned by a
-`<plug>/<version>` git tag in fin-plugs (e.g. `redis/8.12.2`), and the catalog
-lists each plug's installable versions. An asset plug's version is the version
+**Plug versions.** The registry keeps every published plug version (e.g.
+`postgres` 19.0, 18.7, 17.12 and 16.16); a version, once published, never
+changes. An asset plug's version is the version
 of the image it runs (`redis` 8.12.2 runs `redis:8.12.2-alpine`); a plug-only
 change adds a revision (`8.12.2-1`). App plugs whose image comes from your
 `.env` (laravel, django) have their own versions. `--version=X` on `install`,
-`update` and `rollback` downloads the plug file from that tag. Whenever `update` or
+`update` and `rollback` downloads that version from the registry; a *yanked*
+version no longer shows up in search or as the latest, but `--version` still
+installs it. Whenever `update` or
 `rollback` replaces a plug, the old file is kept in `~/.fin/plug-history/<name>/`
 (the last 10 per plug), which is what a plain `fin plugs rollback <name>`
 restores. If `~/.fin/plugs` is a symlink to a fin-plugs checkout (the

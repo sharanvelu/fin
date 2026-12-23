@@ -1,41 +1,48 @@
-"""Remote plug catalog — plain-HTTPS fetches against the fin-plugs repo.
+"""Remote plug catalog — a client for the Fin plug registry API.
 
-The fin-plugs repository stores every plug as one file (``plugs/<name>.py``)
-on its master branch, and its release workflow publishes a generated
-``catalog.json`` as an asset of each release. Installing fetches the plug
-file straight from ``raw.githubusercontent.com`` (the URL is fully determined
-by the plug name); searching fetches the latest release's catalog. No git
-binary, no GitHub API, no rate limits. URLs come from
-:attr:`fincli.config.Config.PLUGS_REPO_RAW` and
-:attr:`fincli.config.Config.PLUGS_CATALOG_URL` (env-overridable via
-``FIN_PLUGS_REPO_RAW`` / ``FIN_PLUGS_CATALOG_URL`` for forks and tests).
+The plug registry (hosted by the Fin docs site, ``fin-site``; see its
+``REGISTRY.md``) holds every published plug version: metadata in a database,
+plug files in object storage. Fin talks to its public, unauthenticated JSON
+API over plain HTTPS::
 
-Versions: every released plug version is pinned by a ``<plug>/<version>`` git
-tag in the plug repo. A schema-2 catalog lists each plug's ``versions``
-(newest first) and a ``version_files_base_url`` template; installing a
-specific version downloads the plug file from that tag. Without a version,
-the latest file is fetched from master exactly as before.
+    GET /api/v1/plugs?q=<query>                      search (latest versions)
+    GET /api/v1/plugs/<name>                         a plug + versions, newest first
+    GET /api/v1/plugs/<name>/versions/<v|latest>     one version (sha256, download_url)
+    GET <download_url>                               302 -> short-lived file URL
 
-The rest of Fin only uses :func:`find_entry`, :func:`available_versions`,
-:func:`latest_version` and :func:`fetch_plug_source`, so the planned plug
-service (a REST API returning versions and a download URL; see the TODO in
-DESIGN.md) can replace this GitHub-backed implementation behind them.
+Every download is checked against the version's ``sha256``. The base URL is
+:attr:`fincli.config.Config.PLUGS_REGISTRY_URL` (env-overridable via
+``FIN_PLUGS_REGISTRY_URL`` for mirrors and tests).
+
+Versions: dotted numbers plus an optional ``-<revision>`` (an ASSET plug
+carries its image's version, e.g. ``postgres`` 19.0, 18.7, 17.12, 16.16). A
+*yanked* version leaves search and ``latest`` but an exact ``--version``
+still installs it.
+
+The rest of Fin only uses :func:`fetch_catalog_document`, :func:`find_entry`,
+:func:`available_versions`, :func:`latest_version`, :func:`search_catalog`
+and :func:`fetch_plug_source`; a catalog entry is a dict with ``name``,
+``type``, ``description``, ``commands``, ``version`` (the latest) and — from
+:func:`plug_detail` / :func:`search_catalog` — ``versions`` (newest first).
 """
 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import re
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 
+from fincli import __version__
 from fincli.app import EXIT_SYSTEM
 from fincli.config import Config
 from fincli.core.errors import FinError, NotFound
 
-#: Network timeout for catalog/plug fetches, seconds.
+#: Network timeout for registry/plug fetches, seconds.
 TIMEOUT = 15
 
 
@@ -55,7 +62,7 @@ def _ssl_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
-#: Valid plug names — these become path segments of the raw URL.
+#: Valid plug names — these become path segments of registry URLs.
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 #: Valid plug versions — dotted numbers plus an optional ``-<revision>``
 #: (``8.12.2``, ``19.0``, ``8.12.2-1``). Asset plugs carry their image's
@@ -63,14 +70,17 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _VERSION_RE = re.compile(r"^\d+(\.\d+)*(-[1-9]\d*)?$")
 
 
-def plug_url(name: str) -> str:
-    """Raw URL of a plug's single-file source."""
-    return f"{Config.PLUGS_REPO_RAW}/plugs/{name}.py"
+def registry_url() -> str:
+    """Base URL of the plug registry (no trailing slash)."""
+    return Config.PLUGS_REGISTRY_URL.rstrip("/")
 
 
-def catalog_url() -> str:
-    """URL of the catalog index (latest release asset of the plug repo)."""
-    return Config.PLUGS_CATALOG_URL
+def api_url(*segments: str, **query: str) -> str:
+    """URL of ``/api/v1/plugs[/<segment>...]`` with an optional query string."""
+    path = "".join("/" + urllib.parse.quote(s, safe="") for s in segments)
+    url = f"{registry_url()}/api/v1/plugs{path}"
+    params = {k: v for k, v in query.items() if v}
+    return f"{url}?{urllib.parse.urlencode(params)}" if params else url
 
 
 def validate_name(name: str) -> str:
@@ -107,64 +117,135 @@ def version_key(version: str) -> tuple[tuple[int, ...], int]:
         return (-1,), 0
 
 
+# --------------------------------------------------------------------------- #
+# HTTP
+# --------------------------------------------------------------------------- #
 def _http_get(url: str) -> bytes:
-    """GET *url*, mapping network failures to friendly FinErrors.
+    """GET *url* (following redirects), mapping failures to friendly FinErrors.
 
     A 404 propagates as ``urllib.error.HTTPError`` so callers can turn it
     into a context-aware NotFound; every other failure is terminal here.
     """
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json, text/x-python;q=0.9, */*;q=0.8",
+            "User-Agent": f"fin/{__version__}",
+        },
+    )
     try:
         with urllib.request.urlopen(
-            url, timeout=TIMEOUT, context=_ssl_context()
+            request, timeout=TIMEOUT, context=_ssl_context()
         ) as resp:
             return resp.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise
+        detail = _error_message(exc)
+        if exc.code == 429:
+            detail = "too many requests — try again in a minute"
         raise FinError(
-            f"Plug catalog request failed (HTTP {exc.code}): {url}",
+            f"Plug registry request failed (HTTP {exc.code}"
+            + (f": {detail}" if detail else "")
+            + f"): {url}",
             exit_code=EXIT_SYSTEM,
             title="Network Error",
         ) from exc
     except urllib.error.URLError as exc:
         raise FinError(
-            f"Could not reach the plug catalog ({exc.reason}). "
-            "Check your internet connection.",
+            f"Could not reach the plug registry at {registry_url()} "
+            f"({exc.reason}). Check your internet connection.",
+            exit_code=EXIT_SYSTEM,
+            title="Network Error",
+        ) from exc
+
+
+def _error_message(exc: urllib.error.HTTPError) -> str:
+    """The registry's ``{"error": {"message"}}`` from an error response, if any."""
+    try:
+        body = json.loads(exc.read() or b"{}")
+        return str(body["error"]["message"])
+    except Exception:  # noqa: BLE001 - any unreadable body just has no detail
+        return ""
+
+
+def _get_json(url: str) -> dict:
+    """GET and parse a JSON object; a 404 propagates as ``HTTPError``."""
+    raw = _http_get(url)
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise TypeError("not a JSON object")
+    except (ValueError, TypeError) as exc:
+        raise FinError(
+            f"The plug registry returned a malformed response from {url}: {exc}",
+            title="Catalog Error",
+        ) from exc
+    return data
+
+
+def _entry(summary: dict) -> dict:
+    """A catalog entry from a registry plug summary or detail."""
+    entry = {
+        "name": summary.get("name"),
+        "type": summary.get("type"),
+        "description": summary.get("description") or "",
+        "commands": list(summary.get("commands") or []),
+        "version": summary.get("latest_version"),
+    }
+    if isinstance(summary.get("versions"), list):
+        entry["versions"] = [
+            str(v.get("version")) for v in summary["versions"] if isinstance(v, dict)
+        ]
+    return entry
+
+
+def _plug_list(url: str) -> list[dict]:
+    data = _get_json(url)
+    plugs = data.get("plugs")
+    if not isinstance(plugs, list):
+        raise FinError(
+            f"The plug registry returned a malformed plug list from {url}.",
+            title="Catalog Error",
+        )
+    return [_entry(p) for p in plugs if isinstance(p, dict)]
+
+
+# --------------------------------------------------------------------------- #
+# catalog
+# --------------------------------------------------------------------------- #
+def fetch_catalog_document() -> dict:
+    """Every installable plug (latest versions) as ``{"plugs": [entry, ...]}``.
+
+    One request; entries carry ``version`` (the latest) but no ``versions``
+    list. Used to update many plugs against a single snapshot.
+    """
+    try:
+        return {"plugs": _plug_list(api_url())}
+    except urllib.error.HTTPError as exc:
+        raise FinError(
+            f"The plug registry API was not found at {api_url()}.",
             exit_code=EXIT_SYSTEM,
             title="Network Error",
         ) from exc
 
 
 def fetch_catalog() -> list[dict]:
-    """Fetch and parse catalog.json; return its list of plug entries."""
+    """Every installable plug's catalog entry."""
     return fetch_catalog_document()["plugs"]
 
 
-def fetch_catalog_document() -> dict:
-    """Fetch and parse catalog.json; return the whole document.
+def plug_detail(name: str) -> dict:
+    """A plug's catalog entry including its installable ``versions``.
 
-    Guaranteed to hold a ``plugs`` list; schema-2 catalogs also carry
-    ``version_files_base_url`` (see :func:`fetch_plug_source`).
+    Raises :class:`NotFound` (with did-you-mean suggestions) for an unknown
+    plug.
     """
+    validate_name(name)
     try:
-        raw = _http_get(catalog_url())
-    except urllib.error.HTTPError as exc:
-        raise FinError(
-            f"The plug catalog was not found at {catalog_url()}.",
-            exit_code=EXIT_SYSTEM,
-            title="Network Error",
-        ) from exc
-    try:
-        data = json.loads(raw)
-        plugs = data["plugs"]
-        if not isinstance(plugs, list):
-            raise TypeError("'plugs' is not a list")
-    except (ValueError, KeyError, TypeError) as exc:
-        raise FinError(
-            f"The plug catalog at {catalog_url()} is malformed: {exc}",
-            title="Catalog Error",
-        ) from exc
-    return data
+        return _entry(_get_json(api_url(name)))
+    except urllib.error.HTTPError as exc:  # only 404 escapes _http_get
+        raise _plug_not_found(name) from exc
 
 
 def find_entry(name: str, document: dict | None = None) -> dict:
@@ -174,16 +255,14 @@ def find_entry(name: str, document: dict | None = None) -> dict:
         if entry.get("name") == name:
             return entry
     names = [str(e.get("name", "")) for e in document["plugs"]]
-    suggestions = difflib.get_close_matches(name, names, n=3, cutoff=0.6)
-    hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
-    raise NotFound(f"No plug named '{name}' in the catalog.{hint}")
+    raise _plug_not_found(name, names)
 
 
 def available_versions(entry: dict) -> list[str]:
     """Installable versions of a catalog entry, newest first.
 
-    Schema-1 catalogs carry no ``versions`` list; their only installable
-    version is the current one.
+    Entries without a ``versions`` list (from :func:`fetch_catalog_document`)
+    report only their latest version.
     """
     versions = entry.get("versions") or [entry.get("version")]
     clean = {str(v) for v in versions if v and _VERSION_RE.match(str(v))}
@@ -191,79 +270,80 @@ def available_versions(entry: dict) -> list[str]:
 
 
 def latest_version(entry: dict) -> str:
-    """The catalog's current version of a plug."""
+    """The registry's latest installable version of a plug."""
     return str(entry.get("version") or (available_versions(entry) or ["-"])[0])
 
 
 def search_catalog(query: str) -> list[dict]:
-    """Return catalog entries whose name or description matches *query*."""
-    needle = query.lower()
-    return [
-        entry
-        for entry in fetch_catalog()
-        if needle in str(entry.get("name", "")).lower()
-        or needle in str(entry.get("description", "")).lower()
-    ]
+    """Plugs whose name or description matches *query*, with their versions."""
+    results = _plug_list(api_url(q=query))
+    for entry in results:
+        try:
+            entry["versions"] = plug_detail(str(entry["name"])).get("versions", [])
+        except NotFound:  # removed between the two requests
+            entry["versions"] = []
+    return results
 
 
-def fetch_plug_source(
-    name: str, version: str | None = None, *, document: dict | None = None
-) -> str:
-    """Fetch the source of plug *name*: the latest, or a specific *version*.
+def fetch_plug_source(name: str, version: str | None = None) -> str:
+    """Download the source of plug *name*: its latest, or a specific *version*.
 
-    Without *version* the file comes from the master branch. With one, the
-    version must be listed in the catalog and the file comes from its
-    ``<plug>/<version>`` tag. Raises :class:`NotFound` for an unknown plug
-    (with did-you-mean suggestions) or version (listing the available ones).
-    *document* reuses an already-fetched catalog.
+    The file is verified against the version's ``sha256``. Raises
+    :class:`NotFound` for an unknown plug (with did-you-mean suggestions) or
+    version (listing the available ones).
     """
     validate_name(name)
     if version is not None:
-        return _fetch_version_source(name, validate_version(version), document)
+        validate_version(version)
     try:
-        return _http_get(plug_url(name)).decode("utf-8")
+        meta = _get_json(api_url(name, "versions", version or "latest"))
     except urllib.error.HTTPError as exc:  # only 404 escapes _http_get
-        hint = ""
-        suggestions = _suggest(name)
-        if suggestions:
-            hint = " Did you mean: " + ", ".join(suggestions) + "?"
+        if version is None:
+            raise _plug_not_found(name) from exc
+        versions = available_versions(plug_detail(name))  # NotFound: no such plug
         raise NotFound(
-            f"No plug named '{name}' in the catalog ({Config.PLUGS_REPO_RAW}).{hint}"
+            f"Plug '{name}' has no version {version} in the registry. "
+            f"Available: {', '.join(versions) or 'none'}."
         ) from exc
 
-
-def _fetch_version_source(name: str, version: str, document: dict | None) -> str:
-    """Download ``<plug>/<version>``'s file via the catalog's URL template."""
-    document = document if document is not None else fetch_catalog_document()
-    entry = find_entry(name, document)
-    versions = available_versions(entry)
-    if version not in versions:
-        raise NotFound(
-            f"Plug '{name}' has no version {version} in the catalog. "
-            f"Available: {', '.join(versions) or 'none'}."
-        )
-    template = document.get("version_files_base_url")
-    if not template:
+    resolved = str(meta.get("version") or version or "")
+    url = meta.get("download_url")
+    expected = str(meta.get("sha256") or "").lower()
+    if not url or not expected:
         raise FinError(
-            f"The plug catalog at {catalog_url()} does not support installing "
-            "specific versions (it predates per-plug versions).",
+            f"The plug registry returned no download for {name} {resolved}.",
             title="Catalog Error",
         )
-    file = str(entry.get("file") or f"plugs/{name}.py")
-    url = f"{str(template).format(name=name, version=version)}/{file}"
     try:
-        return _http_get(url).decode("utf-8")
-    except urllib.error.HTTPError as exc:  # only 404 escapes _http_get
+        content = _http_get(str(url))
+    except urllib.error.HTTPError as exc:
         raise NotFound(
-            f"Plug '{name}' version {version} is listed in the catalog but "
-            f"its file is missing ({url})."
+            f"Plug '{name}' version {resolved} is listed in the registry but "
+            "its file is missing."
         ) from exc
+    actual = hashlib.sha256(content).hexdigest()
+    if actual != expected:
+        raise FinError(
+            f"The download of plug '{name}' {resolved} is corrupt (sha256 "
+            f"{actual}, expected {expected}) — refusing to install it.",
+            exit_code=EXIT_SYSTEM,
+            title="Integrity Error",
+        )
+    return content.decode("utf-8")
 
 
-def _suggest(name: str) -> list[str]:
-    """Best-effort close-name suggestions from the catalog; never raises."""
+def _plug_not_found(name: str, names: list[str] | None = None) -> NotFound:
+    """NotFound for an unknown plug, with close-name suggestions."""
+    if names is None:
+        names = _plug_names()
+    suggestions = difflib.get_close_matches(name, names, n=3, cutoff=0.6)
+    hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
+    return NotFound(f"No plug named '{name}' in the plug registry.{hint}")
+
+
+def _plug_names() -> list[str]:
+    """Best-effort list of registry plug names; never raises."""
     try:
-        names = [str(e.get("name", "")) for e in fetch_catalog()]
+        return [str(e.get("name", "")) for e in fetch_catalog()]
     except FinError:
         return []
-    return difflib.get_close_matches(name, names, n=3, cutoff=0.6)

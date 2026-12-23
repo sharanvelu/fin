@@ -54,22 +54,12 @@ class Config:
     #: restore the previous one. Outside PLUGS_DIR so they are never loaded.
     PLUG_HISTORY_DIR: Path = DATA_DIR / "plug-history"
 
-    # --- Remote plug catalog -------------------------------------------------
-    #: Raw-content base URL of the official plug repository (master branch).
-    #: ``fin plugs install <name>`` fetches ``<base>/plugs/<name>.py``.
-    #: Overridable for forks/mirrors and tests via ``FIN_PLUGS_REPO_RAW``.
-    PLUGS_REPO_RAW: str = os.environ.get(
-        "FIN_PLUGS_REPO_RAW",
-        "https://raw.githubusercontent.com/sharanvelu/fin-plugs/master",
-    )
-
-    #: URL of the catalog index used by ``fin plugs search``. Published as a
-    #: release asset of the plug repository (not committed to master); the
-    #: ``releases/latest/download`` URL always redirects to the newest
-    #: release's copy. Overridable via ``FIN_PLUGS_CATALOG_URL``.
-    PLUGS_CATALOG_URL: str = os.environ.get(
-        "FIN_PLUGS_CATALOG_URL",
-        "https://github.com/sharanvelu/fin-plugs/releases/latest/download/catalog.json",
+    # --- Plug registry -------------------------------------------------------
+    #: Base URL of the Fin plug registry (the docs site's ``/api/v1/plugs``
+    #: API) that ``fin plugs search|install|update`` talk to. Overridable for
+    #: mirrors and tests via ``FIN_PLUGS_REGISTRY_URL``.
+    PLUGS_REGISTRY_URL: str = os.environ.get(
+        "FIN_PLUGS_REGISTRY_URL", "https://fin.sharan.dev"
     )
 
     #: Persisted per-asset enable/disable flags (see `fin config`).

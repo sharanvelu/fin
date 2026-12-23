@@ -1,16 +1,14 @@
-"""Plug versions: catalog lookups, install/update/rollback, and the CLI flags.
+"""Plug versions: registry lookups, install/update/rollback, and the CLI flags.
 
-The remote catalog is faked at the HTTP layer (``catalog._http_get``): a
-schema-2 catalog document plus per-version plug files served from
-``<version_files_base_url>/plugs/<name>.py`` and the latest from master.
+The plug registry API is faked in-process (``conftest.FakePlugRegistry``,
+wired into ``catalog._http_get``): every version of the plugs below is
+published with its sha256, and downloads come from per-version file URLs.
 """
 
 from __future__ import annotations
 
-import json
-import urllib.error
-
 import pytest
+from conftest import FakePlugRegistry
 from conftest import plug_source
 from conftest import write_plug
 
@@ -24,10 +22,6 @@ from fincli.plugs import catalog
 from fincli.plugs.registry import HISTORY_LIMIT
 from fincli.plugs.registry import Registry
 
-MASTER = "https://example.test/master"
-TAGS = "https://example.test/refs/tags/{name}/{version}"
-CATALOG_URL = "https://example.test/catalog.json"
-
 #: name -> (class name, type, versions newest first)
 PLUGS = {
     "redis": ("Redis", "ASSET", ["1.2.0", "1.1.0", "1.0.0"]),
@@ -40,54 +34,17 @@ def _source(name: str, version: str) -> str:
     return plug_source(name=name, class_name=cls, plug_type=plug_type, version=version)
 
 
-def _document(schema: int = 2) -> dict:
-    entries = []
-    for name, (_, plug_type, versions) in PLUGS.items():
-        entry = {
-            "name": name,
-            "type": plug_type,
-            "version": versions[0],
-            "description": f"{name} plug",
-            "commands": [],
-            "file": f"plugs/{name}.py",
-        }
-        if schema >= 2:
-            entry["versions"] = versions
-        entries.append(entry)
-    doc: dict = {"schema_version": schema, "files_base_url": MASTER, "plugs": entries}
-    if schema >= 2:
-        doc["version_files_base_url"] = TAGS
-    return doc
-
-
-class _Remote(list):
-    """Records fetched URLs (it is the list) and serves ``files`` by URL."""
-
-    def __init__(self, files: dict[str, bytes]):
-        super().__init__()
-        self.files = files
-
-    def get(self, url: str) -> bytes:
-        self.append(url)
-        if url not in self.files:
-            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
-        return self.files[url]
-
-
 @pytest.fixture
-def remote(monkeypatch):
-    """Serve the fake catalog + plug files; returns the list of fetched URLs."""
-    monkeypatch.setattr(Config, "PLUGS_REPO_RAW", MASTER)
-    monkeypatch.setattr(Config, "PLUGS_CATALOG_URL", CATALOG_URL)
-    files = {CATALOG_URL: json.dumps(_document()).encode()}
-    for name, (_, _, versions) in PLUGS.items():
-        files[f"{MASTER}/plugs/{name}.py"] = _source(name, versions[0]).encode()
+def remote(fake_registry) -> FakePlugRegistry:
+    """The fake registry with every version of PLUGS published."""
+    for name, (_, plug_type, versions) in PLUGS.items():
         for v in versions:
-            url = TAGS.format(name=name, version=v) + f"/plugs/{name}.py"
-            files[url] = _source(name, v).encode()
-    served = _Remote(files)
-    monkeypatch.setattr(catalog, "_http_get", served.get)
-    return served
+            fake_registry.publish(name, v, _source(name, v), plug_type=plug_type)
+    return fake_registry
+
+
+def _file_url(remote: FakePlugRegistry, name: str, version: str) -> str:
+    return remote.plugs[name]["versions"][version]["download_url"]
 
 
 @pytest.fixture
@@ -126,7 +83,7 @@ def test_available_versions_orders_revisions():
     assert catalog.available_versions(entry) == ["19.0", "8.12.3", "8.12.2-1", "8.12.2"]
 
 
-def test_available_versions_schema1_falls_back_to_current():
+def test_available_versions_falls_back_to_latest():
     assert catalog.available_versions({"version": "1.0.0"}) == ["1.0.0"]
 
 
@@ -160,32 +117,54 @@ def test_find_entry_unknown_suggests(remote):
         catalog.find_entry("rediss")
 
 
-def test_fetch_specific_version_uses_tag_url(remote):
+def test_fetch_specific_version_downloads_its_file(remote):
     source = catalog.fetch_plug_source("redis", "1.0.0")
     assert 'version = "1.0.0"' in source
-    assert remote[-1] == "https://example.test/refs/tags/redis/1.0.0/plugs/redis.py"
+    assert remote[-2:] == [
+        f"{remote.base}/api/v1/plugs/redis/versions/1.0.0",
+        _file_url(remote, "redis", "1.0.0"),
+    ]
 
 
-def test_fetch_latest_still_uses_master(remote):
-    catalog.fetch_plug_source("redis")
-    assert remote == [f"{MASTER}/plugs/redis.py"]
+def test_fetch_latest_resolves_latest(remote):
+    source = catalog.fetch_plug_source("redis")
+    assert 'version = "1.2.0"' in source
+    assert remote[0] == f"{remote.base}/api/v1/plugs/redis/versions/latest"
 
 
-def test_fetch_unlisted_version_lists_available(remote):
+def test_fetch_unknown_version_lists_available(remote):
     with pytest.raises(NotFound, match=r"Available: 1\.2\.0, 1\.1\.0, 1\.0\.0"):
         catalog.fetch_plug_source("redis", "9.9.9")
 
 
-def test_fetch_version_from_schema1_catalog_is_unsupported(remote, monkeypatch):
-    doc = _document(schema=1)
-    with pytest.raises(FinError, match="predates per-plug versions"):
-        catalog.fetch_plug_source("redis", "1.2.0", document=doc)
+def test_fetch_unknown_plug_suggests(remote):
+    with pytest.raises(NotFound, match="Did you mean: redis"):
+        catalog.fetch_plug_source("rediss")
+    with pytest.raises(NotFound, match="Did you mean: redis"):
+        catalog.fetch_plug_source("rediss", "1.0.0")
 
 
 def test_fetch_listed_version_with_missing_file_is_notfound(remote):
-    del remote.files[TAGS.format(name="redis", version="1.1.0") + "/plugs/redis.py"]
+    del remote.files[_file_url(remote, "redis", "1.1.0")]
     with pytest.raises(NotFound, match="file is missing"):
         catalog.fetch_plug_source("redis", "1.1.0")
+
+
+def test_fetch_rejects_a_corrupt_download(remote):
+    remote.files[_file_url(remote, "redis", "1.1.0")] += b"# tampered"
+    with pytest.raises(FinError, match="corrupt") as exc:
+        catalog.fetch_plug_source("redis", "1.1.0")
+    assert exc.value.title == "Integrity Error"
+
+
+def test_yanked_version_leaves_latest_but_installs_exactly(remote):
+    remote.yanked.add(("redis", "1.2.0"))
+    assert 'version = "1.1.0"' in catalog.fetch_plug_source("redis")
+    assert 'version = "1.2.0"' in catalog.fetch_plug_source("redis", "1.2.0")
+    assert catalog.available_versions(catalog.plug_detail("redis")) == [
+        "1.1.0",
+        "1.0.0",
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -198,9 +177,7 @@ def test_install_specific_version(registry, remote, plugs_dir):
 
 
 def test_install_rejects_file_declaring_other_version(registry, remote):
-    remote.files[TAGS.format(name="redis", version="1.1.0") + "/plugs/redis.py"] = (
-        _source("redis", "1.0.0").encode()
-    )
+    remote.publish("redis", "1.1.0", _source("redis", "1.0.0"))
     with pytest.raises(FinError, match="declares version 1.0.0, expected 1.1.0"):
         registry.install("redis", version="1.1.0")
 
@@ -279,7 +256,7 @@ def test_update_all_skips_git_plugs(registry, remote):
 
 def test_update_all_reports_failures_without_raising(registry, remote):
     registry.install("redis", version="1.0.0")
-    remote.files[f"{MASTER}/plugs/redis.py"] = b"x = 1  # broken"
+    remote.publish("redis", "1.2.0", "x = 1  # broken")
     (change,) = registry.update_all()
     assert change.status == "failed"
     assert registry.get("redis").version == "1.0.0"
@@ -410,7 +387,7 @@ def test_cmd_update_all(plugs_dir, remote):
 
 def test_cmd_update_all_with_failure_exits_user(plugs_dir, remote):
     assert pc.plugs(["install", "redis", "--version=1.0.0"]) == EXIT_OK
-    remote.files[f"{MASTER}/plugs/redis.py"] = b"x = 1"
+    remote.publish("redis", "1.2.0", "x = 1")
     assert pc.plugs(["update"]) == EXIT_USER
 
 

@@ -87,14 +87,16 @@ def test_get_missing_raises_notfound(registry):
         registry.get("ghost")
 
 
-def test_search_filters_catalog_and_flags_installed(registry, monkeypatch):
-    from fincli.plugs import catalog
+def test_search_filters_catalog_and_flags_installed(registry, fake_registry):
+    from conftest import plug_source
 
-    entries = [
-        {"name": "laravel", "type": "APP", "description": "Laravel app"},
-        {"name": "postgres", "type": "ASSET", "description": "Postgres db"},
-    ]
-    monkeypatch.setattr(catalog, "fetch_catalog", lambda: entries)
+    for name, plug_type in (("laravel", "APP"), ("postgres", "ASSET")):
+        fake_registry.publish(
+            name,
+            "1.0.0",
+            plug_source(name=name, class_name="P", plug_type=plug_type),
+            plug_type=plug_type,
+        )
     results = registry.search("e")  # matches both names
     by_name = {e["name"]: e for e in results}
     assert by_name["laravel"]["installed"] is True  # in the fixture tree
@@ -104,10 +106,10 @@ def test_search_filters_catalog_and_flags_installed(registry, monkeypatch):
 def test_search_propagates_network_error(registry, monkeypatch):
     from fincli.plugs import catalog
 
-    def boom():
+    def boom(url):
         raise FinError("no network", title="Network Error")
 
-    monkeypatch.setattr(catalog, "fetch_catalog", boom)
+    monkeypatch.setattr(catalog, "_http_get", boom)
     with pytest.raises(FinError) as exc:
         registry.search("anything")
     assert exc.value.title == "Network Error"

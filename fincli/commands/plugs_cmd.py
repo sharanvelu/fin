@@ -31,15 +31,15 @@ from fincli.ui.console import console, error, hint, info, success
         ),
         ("uninstall <name>", "Remove an installed plug."),
     ),
-    options=(("--version=X", "With install/update/rollback: use catalog version X."),),
+    options=(("--version=X", "With install/update/rollback: use registry version X."),),
     examples=(
         "fin plugs list",
         "fin plugs search postgres",
         "fin plugs install laravel",
-        "fin plugs install redis --version=1.1.0",
+        "fin plugs install postgres --version=17.12",
         "fin plugs update",
-        "fin plugs update redis --version=1.0.0",
-        "fin plugs rollback redis",
+        "fin plugs update postgres --version=19.0",
+        "fin plugs rollback postgres",
         "fin plugs install https://github.com/acme/fin-plug-django.git",
     ),
 )
@@ -97,11 +97,11 @@ def _parse_args(args: list[str]) -> tuple[list[str], str | None]:
         if arg == "--version":
             version = next(rest, None)
             if version is None or version.startswith("-"):
-                raise ValueError("--version needs a value, e.g. --version=1.1.0")
+                raise ValueError("--version needs a value, e.g. --version=8.12.2")
         elif arg.startswith("--version="):
             version = arg.partition("=")[2]
             if not version:
-                raise ValueError("--version needs a value, e.g. --version=1.1.0")
+                raise ValueError("--version needs a value, e.g. --version=8.12.2")
         elif arg.startswith("-"):
             raise ValueError(f"Unknown option: {arg}")
         else:

@@ -64,31 +64,30 @@ def test_plugs_search_requires_query(populated_plugs):
     assert pc.plugs(["search"]) == EXIT_USER
 
 
-def test_plugs_search_renders_catalog_results(populated_plugs, monkeypatch):
-    from fincli.plugs import catalog
+def test_plugs_search_renders_catalog_results(populated_plugs, fake_registry):
+    from conftest import plug_source
 
-    entries = [
-        {"name": "laravel", "type": "APP", "version": "1.0.0", "description": "PHP"},
-        {"name": "postgres", "type": "ASSET", "version": "1.0.0", "description": "DB"},
-    ]
-    monkeypatch.setattr(catalog, "fetch_catalog", lambda: entries)
+    for name, plug_type in (("laravel", "APP"), ("postgres", "ASSET")):
+        fake_registry.publish(
+            name,
+            "1.0.0",
+            plug_source(name=name, class_name="P", plug_type=plug_type),
+            plug_type=plug_type,
+        )
     assert pc.plugs(["search", "a"]) == EXIT_OK
 
 
-def test_plugs_search_no_matches_is_ok(populated_plugs, monkeypatch):
-    from fincli.plugs import catalog
-
-    monkeypatch.setattr(catalog, "fetch_catalog", lambda: [])
+def test_plugs_search_no_matches_is_ok(populated_plugs, fake_registry):
     assert pc.plugs(["search", "ghost"]) == EXIT_OK
 
 
 def test_plugs_search_offline_raises_network_error(populated_plugs, monkeypatch):
     from fincli.plugs import catalog
 
-    def boom():
+    def boom(url):
         raise FinError("offline", title="Network Error")
 
-    monkeypatch.setattr(catalog, "fetch_catalog", boom)
+    monkeypatch.setattr(catalog, "_http_get", boom)
     with pytest.raises(FinError) as exc:
         pc.plugs(["search", "anything"])
     assert exc.value.title == "Network Error"

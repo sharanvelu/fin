@@ -238,3 +238,146 @@ class {class_name}(FinPlug):
 def plug_factory():
     """Return the ``write_plug`` helper for building temp plugs."""
     return write_plug
+
+
+# --------------------------------------------------------------------------- #
+# Fake plug registry (the fin-site /api/v1/plugs API)
+# --------------------------------------------------------------------------- #
+REGISTRY_URL = "https://registry.test"
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Fail any test that would reach a real plug registry over the network."""
+    from fincli.plugs import catalog
+
+    def urlopen(request, *args, **kwargs):
+        url = getattr(request, "full_url", request)
+        raise AssertionError(f"test tried to reach the network: {url}")
+
+    monkeypatch.setattr(catalog.urllib.request, "urlopen", urlopen)
+
+
+class FakePlugRegistry(list):
+    """Serves the plug registry API in-process; records requested URLs.
+
+    Install with ``monkeypatch.setattr(catalog, "_http_get", fake.get)``.
+    ``publish(name, version, source)`` adds a version (its sha256 is recorded);
+    ``files`` maps download URLs to bytes, so a test can corrupt or delete a
+    file independently of the published sha256. ``yanked`` versions leave
+    lists and ``latest`` but resolve exactly, like the real registry.
+    """
+
+    def __init__(self, base: str = REGISTRY_URL):
+        super().__init__()
+        self.base = base
+        self.plugs: dict[str, dict] = {}
+        self.files: dict[str, bytes] = {}
+        self.yanked: set[tuple[str, str]] = set()
+
+    def publish(self, name: str, version: str, source: str, *, plug_type="ASSET"):
+        import hashlib
+
+        plug = self.plugs.setdefault(
+            name,
+            {"type": plug_type, "description": f"{name} plug", "versions": {}},
+        )
+        content = source.encode()
+        url = f"{self.base}/files/{name}/{version}/{name}.py"
+        plug["versions"][version] = {
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "download_url": url,
+        }
+        self.files[url] = content
+
+    # --- routing -------------------------------------------------------------
+    def _listed(self, name: str) -> list[str]:
+        from fincli.plugs.catalog import version_key
+
+        versions = [
+            v for v in self.plugs[name]["versions"] if (name, v) not in self.yanked
+        ]
+        return sorted(versions, key=version_key, reverse=True)
+
+    def _summary(self, name: str) -> dict:
+        plug = self.plugs[name]
+        listed = self._listed(name)
+        return {
+            "name": name,
+            "type": plug["type"],
+            "description": plug["description"],
+            "commands": [],
+            "latest_version": listed[0] if listed else None,
+        }
+
+    def get(self, url: str) -> bytes:
+        import json
+        import urllib.error
+        import urllib.parse
+
+        self.append(url)
+        if url in self.files:
+            return self.files[url]
+        parsed = urllib.parse.urlsplit(url)
+        prefix = "/api/v1/plugs"
+        if f"{parsed.scheme}://{parsed.netloc}" != self.base or not (
+            parsed.path.startswith(prefix)
+        ):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        parts = [
+            urllib.parse.unquote(p) for p in parsed.path[len(prefix) :].split("/") if p
+        ]
+        body = self._route(parts, urllib.parse.parse_qs(parsed.query))
+        if body is None:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        return json.dumps(body).encode()
+
+    def _route(self, parts: list[str], query: dict) -> dict | None:
+        if not parts:
+            q = (query.get("q") or [""])[0].lower()
+            return {
+                "plugs": [
+                    self._summary(n)
+                    for n in sorted(self.plugs)
+                    if self._listed(n)
+                    and (q in n or q in self.plugs[n]["description"].lower())
+                ]
+            }
+        name = parts[0]
+        if name not in self.plugs:
+            return None
+        versions = self.plugs[name]["versions"]
+        if len(parts) == 1:
+            return {
+                **self._summary(name),
+                "versions": [
+                    {"version": v, **versions[v], "yanked": False}
+                    for v in self._listed(name)
+                ],
+            }
+        if len(parts) == 3 and parts[1] == "versions":
+            wanted = parts[2]
+            if wanted == "latest":
+                listed = self._listed(name)
+                wanted = listed[0] if listed else ""
+            if wanted not in versions:
+                return None
+            return {
+                "name": name,
+                "version": wanted,
+                "file": f"{name}.py",
+                "yanked": (name, wanted) in self.yanked,
+                **versions[wanted],
+            }
+        return None
+
+
+@pytest.fixture
+def fake_registry(monkeypatch) -> FakePlugRegistry:
+    """An empty fake plug registry wired into ``catalog._http_get``."""
+    from fincli.plugs import catalog
+
+    fake = FakePlugRegistry()
+    monkeypatch.setattr(Config, "PLUGS_REGISTRY_URL", REGISTRY_URL)
+    monkeypatch.setattr(catalog, "_http_get", fake.get)
+    return fake
