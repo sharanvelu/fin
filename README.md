@@ -266,10 +266,12 @@ delegated to a plug.
 | Command | Description |
 | ------- | ----------- |
 | `fin plugs list` (alias `ls`) | List installed plugs and their commands. |
-| `fin plugs info <name>` | Show one plug's metadata and path. |
-| `fin plugs search <query>` | Search the remote plug catalog by name/description. |
-| `fin plugs install <name\|git-url>` | Install a plug by catalog name (e.g. `fin plugs install laravel`) or from a git URL. Refuses if already installed — `uninstall` first. |
-| `fin plugs uninstall <name>` | Remove an installed plug from disk. |
+| `fin plugs info <name>` | Show one plug's metadata, path, and the versions `rollback` can restore. |
+| `fin plugs search <query>` | Search the remote plug catalog by name/description: latest version, every installable version, and whether an update is available. |
+| `fin plugs install <name\|git-url> [--version=X]` | Install a plug by catalog name — the latest, or a specific version (`fin plugs install redis --version=8.12.2`) — or from a git URL. Refuses if already installed — use `update`, or `uninstall` first. |
+| `fin plugs update [name] [--version=X]` | Update a plug to the latest catalog version, or move it to version X (up or down). With no name, updates every installed catalog plug (git-installed and local plugs are skipped). |
+| `fin plugs rollback <name> [--version=X]` | Restore the version the last `update`/`rollback --version` replaced (works offline; repeat to step further back), or install catalog version X. |
+| `fin plugs uninstall <name>` | Remove an installed plug from disk (and its rollback history). |
 
 ### AI agents
 
@@ -474,6 +476,19 @@ master branch over plain HTTPS, and `fin plugs search` reads the generated
 `catalog.json` published as an asset of the repo's latest release. Point
 `FIN_PLUGS_REPO_RAW` (plug files) and `FIN_PLUGS_CATALOG_URL` (catalog) at a
 fork/mirror to install from somewhere else.
+
+**Plug versions.** Every released plug version is pinned by a
+`<plug>/<version>` git tag in fin-plugs (e.g. `redis/8.12.2`), and the catalog
+lists each plug's installable versions. An asset plug's version is the version
+of the image it runs (`redis` 8.12.2 runs `redis:8.12.2-alpine`); a plug-only
+change adds a revision (`8.12.2-1`). App plugs whose image comes from your
+`.env` (laravel, django) have their own versions. `--version=X` on `install`,
+`update` and `rollback` downloads the plug file from that tag. Whenever `update` or
+`rollback` replaces a plug, the old file is kept in `~/.fin/plug-history/<name>/`
+(the last 10 per plug), which is what a plain `fin plugs rollback <name>`
+restores. If `~/.fin/plugs` is a symlink to a fin-plugs checkout (the
+development setup), `update` and `rollback` refuse to overwrite it — switch
+versions with git there instead.
 
 **Plugs are declarative.** A plug returns `ContainerSpec` / `PlugCommand`
 objects and asks `PlugContext` to exec inside a running container — it must never

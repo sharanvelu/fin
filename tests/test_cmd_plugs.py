@@ -106,7 +106,9 @@ def test_plugs_install_from_catalog(populated_plugs, monkeypatch):
     monkeypatch.setattr(
         catalog,
         "fetch_plug_source",
-        lambda name: plug_source(name=name, class_name="Redis", plug_type="ASSET"),
+        lambda name, version=None, **_: plug_source(
+            name=name, class_name="Redis", plug_type="ASSET"
+        ),
     )
     assert pc.plugs(["install", "redis"]) == EXIT_OK
     assert (populated_plugs / "redis.py").is_file()
@@ -115,7 +117,7 @@ def test_plugs_install_from_catalog(populated_plugs, monkeypatch):
 def test_plugs_install_unknown_raises(populated_plugs, monkeypatch):
     from fincli.plugs import catalog
 
-    def raise_not_found(name):
+    def raise_not_found(name, version=None, **_):
         raise NotFound(f"No plug named '{name}' in the catalog.")
 
     monkeypatch.setattr(catalog, "fetch_plug_source", raise_not_found)

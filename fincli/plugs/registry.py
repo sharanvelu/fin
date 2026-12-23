@@ -5,10 +5,13 @@ truth; this SQLite cache (``~/.fin/registry.db``) lets Fin answer "what plugs
 exist and of what type" without importing every plug on every invocation.
 
 The registry also backs the ``fin plugs`` commands:
-    list / info / search / install / uninstall
+    list / info / search / install / update / rollback / uninstall
 
-``search`` and ``install`` talk to the remote catalog repo over plain HTTPS
-(see :mod:`fincli.plugs.catalog`).
+``search``, ``install`` and ``update`` talk to the remote catalog repo over
+plain HTTPS (see :mod:`fincli.plugs.catalog`). Every plug file that ``update``
+or ``rollback`` replaces is first copied to ``PLUG_HISTORY_DIR/<name>/`` so
+``rollback`` can restore it. A second table records where each plug was
+installed from (catalog or git); unlike the plug cache it survives ``sync``.
 """
 
 from __future__ import annotations
@@ -36,6 +39,24 @@ class PlugRecord:
     path: str
 
 
+@dataclass
+class PlugChange:
+    """The outcome of updating / rolling back one plug.
+
+    *status* is one of ``updated``, ``downgraded``, ``restored``,
+    ``unchanged``, ``skipped`` or ``failed``; *detail* explains the last two.
+    """
+
+    name: str
+    old_version: str
+    new_version: str | None = None
+    status: str = "unchanged"
+    detail: str = ""
+
+
+#: How many replaced files ``PLUG_HISTORY_DIR`` keeps per plug.
+HISTORY_LIMIT = 10
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS plugs (
     name        TEXT PRIMARY KEY,
@@ -44,6 +65,11 @@ CREATE TABLE IF NOT EXISTS plugs (
     description TEXT NOT NULL DEFAULT '',
     commands    TEXT NOT NULL DEFAULT '',
     path        TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plug_sources (
+    name     TEXT PRIMARY KEY,
+    source   TEXT NOT NULL,            -- 'catalog' or 'git'
+    location TEXT NOT NULL DEFAULT ''  -- the git URL for 'git'
 );
 """
 
@@ -56,7 +82,7 @@ class Registry:
         self.db_path = db_path or Config.REGISTRY_DB
         self._conn = sqlite3.connect(str(self.db_path))
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute(_SCHEMA)
+        self._conn.executescript(_SCHEMA)
         self._conn.commit()
 
     def close(self) -> None:
@@ -132,36 +158,192 @@ class Registry:
     def search(self, query: str) -> list[dict]:
         """Search the remote plug catalog by name/description.
 
-        Each returned entry is a catalog dict (name, type, version,
-        description, commands, file) plus an ``installed`` flag comparing
-        against the local registry.
+        Each returned entry is a catalog dict (name, type, version, versions,
+        description, commands, file) plus ``installed`` / ``installed_version``
+        from the local registry.
         """
         from fincli.plugs import catalog
 
         results = catalog.search_catalog(query)
-        installed = {r.name for r in self.all()}
+        installed = {r.name: r.version for r in self.all()}
         for entry in results:
             entry["installed"] = entry.get("name") in installed
+            entry["installed_version"] = installed.get(str(entry.get("name")))
         return results
 
-    def install(self, name: str, *, repo_url: str | None = None) -> Path:
+    def install(
+        self, name: str, *, version: str | None = None, repo_url: str | None = None
+    ) -> Path:
         """Install a single-file plug into ``PLUGS_DIR/<name>.py``.
 
-        A plain name fetches the plug from the official catalog repo; a git
-        URL clones the repo and installs the one plug file it contains.
+        A plain name fetches the plug from the official catalog repo — its
+        latest version, or *version* when given; a git URL clones the repo and
+        installs the one plug file it contains.
         """
         url = repo_url or (name if _looks_like_git(name) else None)
         if url is None:
-            return self._install_from_catalog(name)
-        return self._install_from_git(url)
+            dest = self._install_from_catalog(name, version)
+            self._set_source(dest.stem, "catalog")
+            return dest
+        if version is not None:
+            raise FinError(
+                "--version only applies to catalog plugs; a git install takes "
+                "the plug as it is in the repo.",
+                title="Invalid Argument",
+            )
+        dest = self._install_from_git(url)
+        self._set_source(dest.stem, "git", url)
+        return dest
 
-    def _install_from_catalog(self, name: str) -> Path:
-        """Fetch ``plugs/<name>.py`` from the catalog repo into PLUGS_DIR."""
+    def _install_from_catalog(self, name: str, version: str | None = None) -> Path:
+        """Fetch a catalog plug (latest or *version*) into PLUGS_DIR."""
         from fincli.plugs import catalog
 
         catalog.validate_name(name)
+        if version is not None:
+            catalog.validate_version(version)
         self._refuse_if_installed(name)
-        source = catalog.fetch_plug_source(name)
+        source = catalog.fetch_plug_source(name, version)
+        self._validate_downloaded(name, version, source)
+        return self._place(name, source)
+
+    # --- update / rollback ------------------------------------------------------
+    def update(self, name: str, *, version: str | None = None) -> PlugChange:
+        """Replace an installed catalog plug with its latest or *version*.
+
+        Going to a lower version is allowed (a downgrade). The replaced file
+        is kept for :meth:`rollback`.
+        """
+        from fincli.plugs import catalog
+
+        self._refuse_if_dev_checkout()
+        catalog.validate_name(name)
+        if version is not None:
+            catalog.validate_version(version)
+        record = self.get(name)
+        return self._update(record, version, catalog.fetch_catalog_document())
+
+    def update_all(self) -> list[PlugChange]:
+        """Update every installed catalog plug to its latest version.
+
+        Plugs installed from git, or absent from the catalog (local plugs),
+        are skipped; a failure on one plug is reported, not raised.
+        """
+        from fincli.plugs import catalog
+
+        self._refuse_if_dev_checkout()
+        document = catalog.fetch_catalog_document()
+        results = []
+        for record in self.all():
+            try:
+                results.append(self._update(record, None, document))
+            except NotFound:
+                results.append(
+                    PlugChange(
+                        record.name,
+                        record.version,
+                        None,
+                        "skipped",
+                        "not in the catalog",
+                    )
+                )
+            except FinError as exc:
+                results.append(
+                    PlugChange(record.name, record.version, None, "failed", exc.message)
+                )
+        return results
+
+    def _update(
+        self, record: PlugRecord, version: str | None, document: dict
+    ) -> PlugChange:
+        from fincli.plugs import catalog
+
+        source_kind, location = self._source(record.name)
+        if source_kind == "git":
+            if version is None:
+                return PlugChange(
+                    record.name,
+                    record.version,
+                    None,
+                    "skipped",
+                    f"installed from git ({location})",
+                )
+            raise FinError(
+                f"Plug '{record.name}' was installed from git ({location}); "
+                "versions only apply to catalog plugs. Uninstall it and "
+                "install it from the catalog instead.",
+                title="Invalid Argument",
+            )
+        entry = catalog.find_entry(record.name, document)
+        target = version or catalog.latest_version(entry)
+        if target == record.version:
+            return PlugChange(record.name, record.version, target, "unchanged")
+        source = catalog.fetch_plug_source(record.name, version, document=document)
+        lp = self._validate_downloaded(record.name, version, source)
+        new_version = str(lp.instance.version)
+        self._archive(record)
+        self._place(record.name, source)
+        self._set_source(record.name, "catalog")
+        return PlugChange(
+            record.name,
+            record.version,
+            new_version,
+            _direction(record.version, new_version),
+        )
+
+    def rollback(self, name: str, *, version: str | None = None) -> PlugChange:
+        """Restore the plug file replaced most recently, or install *version*.
+
+        Without *version*, rollback steps back through the plug's local
+        history (newest first) and consumes the entry it restores; it works
+        offline and for git plugs. ``update`` returns to the latest again.
+        """
+        self._refuse_if_dev_checkout()
+        if version is not None:
+            return self.update(name, version=version)
+        record = self.get(name)
+        history = self.history(name)
+        if not history:
+            raise FinError(
+                f"No previous version of '{name}' to roll back to. Install a "
+                f"specific catalog version with 'fin plugs rollback {name} "
+                "--version=X'.",
+                title="Nothing to Roll Back",
+            )
+        previous = history[-1]
+        source = previous.read_text(encoding="utf-8")
+        lp = self._validate_source(name, source)
+        self._place(name, source)
+        previous.unlink()
+        return PlugChange(name, record.version, str(lp.instance.version), "restored")
+
+    def history(self, name: str) -> list[Path]:
+        """Replaced plug files kept for *name*, oldest first."""
+        directory = Config.PLUG_HISTORY_DIR / name
+        if not directory.is_dir():
+            return []
+        return sorted(directory.glob("*.py"), key=_history_index)
+
+    @staticmethod
+    def history_version(path: Path) -> str:
+        """The plug version recorded in a history file's name."""
+        return path.stem.partition("-")[2] or "?"
+
+    def _archive(self, record: PlugRecord) -> None:
+        """Copy the installed file of *record* into its history (bounded)."""
+        current = Path(record.path)
+        if not current.is_file():
+            return
+        directory = Config.PLUG_HISTORY_DIR / record.name
+        directory.mkdir(parents=True, exist_ok=True)
+        existing = self.history(record.name)
+        index = _history_index(existing[-1]) + 1 if existing else 1
+        shutil.copyfile(current, directory / f"{index:04d}-{record.version}.py")
+        for stale in self.history(record.name)[:-HISTORY_LIMIT]:
+            stale.unlink()
+
+    def _validate_downloaded(self, name: str, version: str | None, source: str):
+        """Validate a catalog download: a real plug, the right name/version."""
         lp = self._validate_source(name, source)
         if lp.instance.name != name:
             raise FinError(
@@ -169,7 +351,44 @@ class Registry:
                 f"expected '{name}' — refusing to install it.",
                 title="Invalid Plug",
             )
-        return self._place(name, source)
+        if version is not None and str(lp.instance.version) != version:
+            raise FinError(
+                f"The downloaded plug '{name}' declares version "
+                f"{lp.instance.version}, expected {version} — refusing to "
+                "install it.",
+                title="Invalid Plug",
+            )
+        return lp
+
+    @staticmethod
+    def _refuse_if_dev_checkout() -> None:
+        """Refuse to overwrite plug files when PLUGS_DIR is a dev symlink."""
+        if Config.PLUGS_DIR.is_symlink():
+            raise FinError(
+                f"{Config.PLUGS_DIR} is a symlink to {Config.PLUGS_DIR.resolve()} "
+                "(a development checkout); Fin won't overwrite plug files "
+                "there. Switch plug versions with git in that checkout instead.",
+                title="Development Plugs Directory",
+            )
+
+    # --- install sources --------------------------------------------------------
+    def _set_source(self, name: str, source: str, location: str = "") -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO plug_sources (name, source, location) "
+            "VALUES (?, ?, ?)",
+            (name, source, location),
+        )
+        self._conn.commit()
+
+    def _source(self, name: str) -> tuple[str, str]:
+        """``(source, location)`` of an installed plug.
+
+        Plugs installed before sources were recorded count as catalog plugs.
+        """
+        row = self._conn.execute(
+            "SELECT source, location FROM plug_sources WHERE name = ?", (name,)
+        ).fetchone()
+        return (row["source"], row["location"]) if row else ("catalog", "")
 
     def _install_from_git(self, url: str) -> Path:
         """Clone a plug repo and install the one ``<name>.py`` plug in it.
@@ -233,8 +452,9 @@ class Registry:
             except NotFound:
                 return
         raise FinError(
-            f"Plug '{name}' is already installed at {existing}. "
-            f"Run 'fin plugs uninstall {name}' first to reinstall."
+            f"Plug '{name}' is already installed at {existing}. Use "
+            f"'fin plugs update {name} [--version=X]' to change its version, "
+            f"or 'fin plugs uninstall {name}' first to reinstall."
         )
 
     @staticmethod
@@ -262,6 +482,7 @@ class Registry:
         Config.PLUGS_DIR.mkdir(parents=True, exist_ok=True)
         dest = Config.PLUGS_DIR / f"{name}.py"
         dest.write_text(source, encoding="utf-8")
+        _drop_bytecode(dest)
         self.sync()
         return dest
 
@@ -272,8 +493,38 @@ class Registry:
         if not path.is_file():
             raise NotFound(f"Plug '{name}' not found on disk at {path}.")
         path.unlink()
+        shutil.rmtree(Config.PLUG_HISTORY_DIR / name, ignore_errors=True)
+        self._conn.execute("DELETE FROM plug_sources WHERE name = ?", (name,))
+        self._conn.commit()
         self.sync()
         return path
+
+
+def _drop_bytecode(source_path: Path) -> None:
+    """Delete the cached ``.pyc`` of a plug file that was just rewritten.
+
+    The import system trusts a ``.pyc`` whose recorded source size and mtime
+    (whole seconds) match. Swapping between versions of equal length within
+    the same second (1.0.0 <-> 1.2.0) would otherwise keep loading the old code.
+    """
+    import importlib.util
+
+    try:
+        Path(importlib.util.cache_from_source(str(source_path))).unlink(missing_ok=True)
+    except (NotImplementedError, ValueError, OSError):
+        pass
+
+
+def _history_index(path: Path) -> int:
+    """The sequence number prefixing a history file (``0003-1.1.0.py``)."""
+    prefix = path.stem.partition("-")[0]
+    return int(prefix) if prefix.isdigit() else 0
+
+
+def _direction(old: str, new: str) -> str:
+    from fincli.plugs.catalog import version_key
+
+    return "downgraded" if version_key(new) < version_key(old) else "updated"
 
 
 def _looks_like_git(value: str) -> bool:

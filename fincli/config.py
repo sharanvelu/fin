@@ -49,6 +49,11 @@ class Config:
     #: SQLite registry caching installed-plug metadata for fast lookup.
     REGISTRY_DB: Path = DATA_DIR / "registry.db"
 
+    #: Plug files replaced by ``fin plugs update``/``rollback``, kept per plug
+    #: (``<name>/<n>-<version>.py``) so ``fin plugs rollback <name>`` can
+    #: restore the previous one. Outside PLUGS_DIR so they are never loaded.
+    PLUG_HISTORY_DIR: Path = DATA_DIR / "plug-history"
+
     # --- Remote plug catalog -------------------------------------------------
     #: Raw-content base URL of the official plug repository (master branch).
     #: ``fin plugs install <name>`` fetches ``<base>/plugs/<name>.py``.

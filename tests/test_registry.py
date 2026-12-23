@@ -157,7 +157,9 @@ def test_install_from_catalog_writes_flat_file(registry, monkeypatch):
     from fincli.plugs import catalog
 
     monkeypatch.setattr(
-        catalog, "fetch_plug_source", lambda name: _catalog_source(name=name)
+        catalog,
+        "fetch_plug_source",
+        lambda name, version=None, **_: _catalog_source(name=name),
     )
     dest = registry.install("postgres")
     assert dest == Config.PLUGS_DIR / "postgres.py"
@@ -171,7 +173,9 @@ def test_install_from_catalog_rejects_invalid_source(registry, monkeypatch):
     from fincli.plugs import catalog
 
     monkeypatch.setattr(
-        catalog, "fetch_plug_source", lambda name: "x = 1  # no FinPlug here"
+        catalog,
+        "fetch_plug_source",
+        lambda name, version=None, **_: "x = 1  # no FinPlug here",
     )
     with pytest.raises(FinError) as exc:
         registry.install("postgres")
@@ -185,7 +189,9 @@ def test_install_from_catalog_rejects_name_mismatch(registry, monkeypatch):
     monkeypatch.setattr(
         catalog,
         "fetch_plug_source",
-        lambda name: _catalog_source(name="other", class_name="Other"),
+        lambda name, version=None, **_: _catalog_source(
+            name="other", class_name="Other"
+        ),
     )
     with pytest.raises(FinError) as exc:
         registry.install("postgres")
@@ -199,7 +205,9 @@ def test_install_from_catalog_refuses_already_installed(registry, monkeypatch):
     monkeypatch.setattr(
         catalog,
         "fetch_plug_source",
-        lambda name: pytest.fail("must not fetch when already installed"),
+        lambda name, version=None, **_: pytest.fail(
+            "must not fetch when already installed"
+        ),
     )
     with pytest.raises(FinError) as exc:
         registry.install("laravel")  # installed by the fixture
@@ -209,7 +217,7 @@ def test_install_from_catalog_refuses_already_installed(registry, monkeypatch):
 def test_install_from_catalog_not_found(registry, monkeypatch):
     from fincli.plugs import catalog
 
-    def raise_not_found(name):
+    def raise_not_found(name, version=None, **_):
         raise NotFound(f"No plug named '{name}' in the catalog.")
 
     monkeypatch.setattr(catalog, "fetch_plug_source", raise_not_found)

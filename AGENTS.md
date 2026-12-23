@@ -42,8 +42,8 @@ fincli/
   plugs/
     base.py               FinPlug, ContainerSpec, PlugCommand, PlugType
     loader.py             importlib discovery of flat PLUGS_DIR/<name>.py files
-    registry.py           SQLite cache (~/.fin/registry.db) + install/uninstall/search ops
-    catalog.py            remote fin-plugs catalog client (catalog.json + plug files over HTTPS)
+    registry.py           SQLite cache (~/.fin/registry.db) + install/update/rollback/uninstall/search ops
+    catalog.py            remote fin-plugs catalog client (catalog.json + plug files, latest or a tagged version, over HTTPS)
     context.py            PlugContext.exec(...) inside primary container
   commands/               reserved system commands (@reserved decorator)
 tests/                    pytest suite + conftest fixtures
