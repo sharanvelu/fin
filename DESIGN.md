@@ -311,8 +311,11 @@ type, with what commands" without importing every plug on every invocation.
   (`Config.PLUGS_REGISTRY_URL`, overridable via `FIN_PLUGS_REGISTRY_URL`),
   checks it against the published sha256, validates it loads as a `FinPlug` whose declared name
   matches, and writes it to `PLUGS_DIR/<name>.py`. `install(<git-url>)`
-  clones into a temp dir, requires exactly one loadable plug file (repo root
-  or `plugs/`), and installs it the same flat way.
+  clones into a temp dir, requires exactly one loadable plug folder —
+  `<name>/<name>.py` at the repo root or `plugs/<name>/<name>.py`, the
+  folder, file and declared name all equal (fin-plugs' layout) — and installs
+  it the same flat way. Flat `<name>.py` files in a repo are rejected with a
+  message naming the folder layout.
 - `search(query)` asks the registry for plugs matching name/description
   (`GET /api/v1/plugs?q=`), fetches each match's installable versions
   (`GET /api/v1/plugs/<name>`) and adds the installed version.
@@ -334,6 +337,7 @@ publishes new versions as they reach master. The client uses the public API:
 | `GET /api/v1/plugs/<name>` | a plug's installable versions, newest first |
 | `GET /api/v1/plugs/<name>/versions/<v\|latest>` | one version's `sha256` + `source_url` |
 | `GET <source_url>` | `{"source": …}`: the plug file inside JSON |
+| `GET <docs_url>` | `{title, summary, markdown, manifest}`: the version's docs (`fin plugs info`); `docs_url` is null, or the call 404s, for a version published without docs |
 
 The source arrives inside JSON from the registry's own origin. Corporate
 proxies block the object store's host that `download_url` redirects to, and
@@ -366,23 +370,25 @@ resolves, so pinned installs keep working.
   trusts bytecode whose recorded source size and mtime (whole seconds) match,
   so swapping between same-length versions (1.0.0 ↔ 1.2.0) within one second
   would otherwise keep loading the old code.
-- `update`/`rollback` refuse when `PLUGS_DIR` is a symlink: that is the
-  development setup (a fin-plugs checkout), whose tracked files Fin must not
-  overwrite.
+- `update`/`rollback` refuse to write through a symlink — `PLUGS_DIR` itself,
+  or a plug file in it (fin-plugs' `scripts/dev_link.py` links each one):
+  that is a development checkout, whose tracked files Fin must not overwrite.
+  `update_all` skips such plugs.
+- `info(name[, version])` shows the docs published with the installed version
+  (or the latest, or X): the README rendered as terminal Markdown, then the
+  manifest's env vars, commands and containers as tables, and the docs-site
+  URL. An installed plug's local details come first and need no network; a
+  registry failure then only drops the docs.
 
-**TODO — plug service.** Tags on GitHub are an interim backend. The plan is a
-separate Next.js app that Fin calls over REST: one endpoint returns a plug's
-available versions (used by `search` and `list`), another returns a
-(pre-signed) S3 URL to download a given version's file (used by
-`install`/`update`/`rollback --version`). Only `catalog.find_entry`,
-`available_versions`, `latest_version` and `fetch_plug_source` know where
-versions come from, so the switch stays inside `catalog.py`; the registry,
-rollback history and CLI flags stay as they are.
+Only `catalog.py` knows where versions come from, so the registry, rollback
+history and CLI flags don't depend on the backend.
 
-One file per plug (rather than package dirs grouped by type) makes the install
-URL deterministic from the name alone — `<repo raw>/plugs/<name>.py` — so
-installs need no git binary, no GitHub API, and no listing round-trip; the
-trade-off is that a plug can never grow beyond a single module. SQLite is
+A plug is installed as one file (rather than a package), so it can never grow
+beyond a single module. In fin-plugs each plug has a folder holding that file
+and its docs, but only the file is installed: the docs are served by the
+registry per version. Installs once fetched raw GitHub URLs
+(`<repo raw>/plugs/<name>.py`); that scheme is retired, and only the registry
+API is used. SQLite is
 chosen over a JSON blob because it gives indexed by-type/by-name queries for
 free and is a stdlib dependency.
 

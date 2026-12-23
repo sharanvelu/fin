@@ -264,11 +264,48 @@ def _make_git_plug_repo(base, files: dict[str, str]):
 def test_install_from_git_single_plug(registry, tmp_path):
     repo = _make_git_plug_repo(
         tmp_path / "gitrepo",
-        {"plugs/memcached.py": _catalog_source(name="memcached", class_name="Mc")},
+        {
+            "plugs/memcached/memcached.py": _catalog_source(
+                name="memcached", class_name="Mc"
+            ),
+            "plugs/memcached/README.md": "---\ntitle: Memcached\n---\n",
+        },
     )
     dest = registry.install("ignored", repo_url=str(repo))
     assert dest == Config.PLUGS_DIR / "memcached.py"
     assert registry.get("memcached").plug_type == "ASSET"
+
+
+def test_install_from_git_plug_folder_at_repo_root(registry, tmp_path):
+    repo = _make_git_plug_repo(
+        tmp_path / "gitrepo",
+        {"memcached/memcached.py": _catalog_source(name="memcached", class_name="Mc")},
+    )
+    dest = registry.install("ignored", repo_url=str(repo))
+    assert dest == Config.PLUGS_DIR / "memcached.py"
+
+
+@pytest.mark.parametrize("path", ["memcached.py", "plugs/memcached.py"])
+def test_install_from_git_rejects_the_flat_layout(registry, tmp_path, path):
+    repo = _make_git_plug_repo(
+        tmp_path / "gitrepo",
+        {path: _catalog_source(name="memcached", class_name="Mc")},
+    )
+    with pytest.raises(FinError) as exc:
+        registry.install("ignored", repo_url=str(repo))
+    assert exc.value.title == "Invalid Plug"
+    assert "no longer supported" in exc.value.message
+    assert not (Config.PLUGS_DIR / "memcached.py").exists()
+
+
+def test_install_from_git_rejects_a_misnamed_folder(registry, tmp_path):
+    repo = _make_git_plug_repo(
+        tmp_path / "gitrepo",
+        {"plugs/cache/cache.py": _catalog_source(name="memcached", class_name="Mc")},
+    )
+    with pytest.raises(FinError) as exc:
+        registry.install("ignored", repo_url=str(repo))
+    assert "declares name 'memcached'" in exc.value.message
 
 
 def test_install_from_git_no_plug_raises(registry, tmp_path):
@@ -282,8 +319,8 @@ def test_install_from_git_multiple_plugs_raises(registry, tmp_path):
     repo = _make_git_plug_repo(
         tmp_path / "gitrepo",
         {
-            "plugs/one.py": _catalog_source(name="one", class_name="One"),
-            "plugs/two.py": _catalog_source(name="two", class_name="Two"),
+            "plugs/one/one.py": _catalog_source(name="one", class_name="One"),
+            "plugs/two/two.py": _catalog_source(name="two", class_name="Two"),
         },
     )
     with pytest.raises(FinError) as exc:
@@ -294,7 +331,7 @@ def test_install_from_git_multiple_plugs_raises(registry, tmp_path):
 def test_install_from_git_refuses_already_installed(registry, tmp_path):
     repo = _make_git_plug_repo(
         tmp_path / "gitrepo",
-        {"laravel.py": _catalog_source(name="laravel", class_name="Laravel")},
+        {"laravel/laravel.py": _catalog_source(name="laravel", class_name="Laravel")},
     )
     with pytest.raises(FinError) as exc:
         registry.install("ignored", repo_url=str(repo))

@@ -47,17 +47,152 @@ def test_plugs_list_populated(populated_plugs):
     assert pc.plugs(["ls"]) == EXIT_OK
 
 
-def test_plugs_info(populated_plugs):
+#: The /docs body of a documented registry version.
+REDIS_DOCS = {
+    "title": "Redis",
+    "summary": "Shared Redis container.",
+    "markdown": (
+        "## Overview\n\nOne Redis container.\n\n"
+        "```dotenv filename=.env\nFIN_PLUGS=redis\n```\n\n"
+        "> [!TIP] No auth\n> Connect with host and port.\n"
+    ),
+    "manifest": {
+        "schema": 1,
+        "name": "redis",
+        "env": [
+            {
+                "name": "REDIS_PORT",
+                "required": False,
+                "default": "6379",
+                "choices": None,
+                "type": "int",
+                "description": "Host port",
+            }
+        ],
+        "commands": [
+            {"name": "redis-cli", "help": "Open redis-cli.", "aliases": ["rc"]}
+        ],
+        "containers": [
+            {
+                "service": "redis",
+                "container_name": "fin_redis",
+                "image": "redis:8.12.2-alpine",
+                "ports": ["6379:6379/tcp"],
+                "volumes": ["fin_asset_redis:/data:rw"],
+                "web_port": None,
+                "workdir_mount": None,
+            }
+        ],
+    },
+}
+
+
+def _out(capsys) -> str:
+    return " ".join(capsys.readouterr().out.split())
+
+
+def test_plugs_info(populated_plugs, fake_registry, capsys):
+    """An installed plug the registry doesn't know: install details only."""
     assert pc.plugs(["info", "laravel"]) == EXIT_OK
+    out = _out(capsys)
+    assert "laravel" in out and "installed" in out
+    assert "No registry docs" in out
 
 
 def test_plugs_info_requires_name(populated_plugs):
     assert pc.plugs(["info"]) == EXIT_USER
 
 
-def test_plugs_info_unknown_raises_notfound(populated_plugs):
+def test_plugs_info_unknown_raises_notfound(populated_plugs, fake_registry):
     with pytest.raises(NotFound):
         pc.plugs(["info", "ghost"])
+
+
+def test_plugs_info_shows_registry_docs_for_a_plug_not_installed(
+    populated_plugs, fake_registry, capsys
+):
+    fake_registry.publish("redis", "8.12.2-1", "x = 1\n", docs=REDIS_DOCS)
+    assert pc.plugs(["info", "redis"]) == EXIT_OK
+    out = _out(capsys)
+    assert "Redis · 8.12.2-1" in out
+    assert "Shared Redis container." in out
+    assert "One Redis container." in out
+    assert "FIN_PLUGS=redis" in out
+    assert "filename=" not in out  # docs-site-only fence info is dropped
+    assert "Tip: No auth" in out and "[!TIP]" not in out
+    assert "REDIS_PORT" in out and "6379" in out
+    assert "fin redis-cli" in out and "rc" in out
+    assert "redis:8.12.2-alpine" in out and "fin_asset_redis:/data:rw" in out
+    assert "fin plugs install redis" in out and "--version" not in out
+    assert "/docs/plugs/redis/8.12.2-1" in out
+
+
+def test_plugs_info_shows_the_installed_versions_docs(
+    populated_plugs, fake_registry, capsys
+):
+    """No --version: the docs of the version that is installed, not the latest."""
+    fake_registry.publish(
+        "mysql", "1.0.0", "x = 1\n", docs={**REDIS_DOCS, "title": "Old"}
+    )
+    fake_registry.publish(
+        "mysql", "9.9.9", "x = 1\n", docs={**REDIS_DOCS, "title": "New"}
+    )
+    assert pc.plugs(["info", "mysql"]) == EXIT_OK
+    out = _out(capsys)
+    assert "installed" in out and "Old · 1.0.0" in out and "New" not in out
+
+
+def test_plugs_info_version_picks_another_version(
+    populated_plugs, fake_registry, capsys
+):
+    fake_registry.publish(
+        "mysql", "1.0.0", "x = 1\n", docs={**REDIS_DOCS, "title": "Old"}
+    )
+    fake_registry.publish(
+        "mysql", "9.9.9", "x = 1\n", docs={**REDIS_DOCS, "title": "New"}
+    )
+    assert pc.plugs(["info", "mysql", "--version=9.9.9"]) == EXIT_OK
+    out = _out(capsys)
+    assert "New · 9.9.9 (installed: 1.0.0)" in out
+
+
+def test_plugs_info_unknown_version_raises(populated_plugs, fake_registry):
+    fake_registry.publish("mysql", "1.0.0", "x = 1\n")
+    with pytest.raises(NotFound, match="no version 7.0.0"):
+        pc.plugs(["info", "mysql", "--version=7.0.0"])
+
+
+def test_plugs_info_version_without_docs(populated_plugs, fake_registry, capsys):
+    fake_registry.publish("redis", "7.4.12", "x = 1\n")
+    assert pc.plugs(["info", "redis"]) == EXIT_OK
+    assert "published without docs" in _out(capsys)
+
+
+def test_plugs_info_falls_back_to_local_when_registry_is_down(
+    populated_plugs, monkeypatch, capsys
+):
+    from fincli.plugs import catalog
+
+    def down(name, version=None):
+        raise FinError("Could not reach the plug registry.", title="Network Error")
+
+    monkeypatch.setattr(catalog, "fetch_plug_docs", down)
+    assert pc.plugs(["info", "laravel"]) == EXIT_OK
+    out = _out(capsys)
+    assert "laravel" in out and "Could not reach the plug registry" in out
+
+
+def test_plugs_info_registry_down_and_not_installed_is_an_error(
+    populated_plugs, monkeypatch
+):
+    from fincli.plugs import catalog
+
+    def down(name, version=None):
+        raise FinError("Could not reach the plug registry.", title="Network Error")
+
+    monkeypatch.setattr(catalog, "fetch_plug_docs", down)
+    with pytest.raises(FinError, match="Could not reach"):
+        pc.plugs(["info", "redis"])
 
 
 def test_plugs_search_requires_query(populated_plugs):

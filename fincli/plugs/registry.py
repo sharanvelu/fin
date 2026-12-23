@@ -176,9 +176,9 @@ class Registry:
     ) -> Path:
         """Install a single-file plug into ``PLUGS_DIR/<name>.py``.
 
-        A plain name fetches the plug from the official catalog repo — its
-        latest version, or *version* when given; a git URL clones the repo and
-        installs the one plug file it contains.
+        A plain name fetches the plug from the plug registry — its latest
+        version, or *version* when given; a git URL clones the repo and
+        installs the one plug folder (``<name>/<name>.py``) it contains.
         """
         url = repo_url or (name if _looks_like_git(name) else None)
         if url is None:
@@ -221,6 +221,7 @@ class Registry:
         if version is not None:
             catalog.validate_version(version)
         record = self.get(name)
+        self._refuse_if_dev_link(record)
         return self._update(record, version, catalog.fetch_catalog_document())
 
     def update_all(self) -> list[PlugChange]:
@@ -235,6 +236,17 @@ class Registry:
         document = catalog.fetch_catalog_document()
         results = []
         for record in self.all():
+            if Path(record.path).is_symlink():
+                results.append(
+                    PlugChange(
+                        record.name,
+                        record.version,
+                        None,
+                        "skipped",
+                        "development symlink",
+                    )
+                )
+                continue
             try:
                 results.append(self._update(record, None, document))
             except NotFound:
@@ -302,6 +314,7 @@ class Registry:
         if version is not None:
             return self.update(name, version=version)
         record = self.get(name)
+        self._refuse_if_dev_link(record)
         history = self.history(name)
         if not history:
             raise FinError(
@@ -371,6 +384,22 @@ class Registry:
                 title="Development Plugs Directory",
             )
 
+    @staticmethod
+    def _refuse_if_dev_link(record: PlugRecord) -> None:
+        """Refuse to overwrite a plug file that is a symlink into a checkout.
+
+        fin-plugs' ``scripts/dev_link.py`` links each plug file into
+        PLUGS_DIR; writing through the link would change the checkout.
+        """
+        path = Path(record.path)
+        if path.is_symlink():
+            raise FinError(
+                f"{path} is a symlink to {path.resolve()} (a development "
+                "checkout); Fin won't overwrite plug files there. Switch plug "
+                "versions with git in that checkout instead.",
+                title="Development Plugs Directory",
+            )
+
     # --- install sources --------------------------------------------------------
     def _set_source(self, name: str, source: str, location: str = "") -> None:
         self._conn.execute(
@@ -391,10 +420,13 @@ class Registry:
         return (row["source"], row["location"]) if row else ("catalog", "")
 
     def _install_from_git(self, url: str) -> Path:
-        """Clone a plug repo and install the one ``<name>.py`` plug in it.
+        """Clone a plug repo and install the one plug folder in it.
 
-        Plug files are looked for in the clone's root and in its ``plugs/``
-        sub-directory; the repo must contain exactly one loadable plug.
+        A plug is a folder holding ``<name>.py`` (and its ``README.md``),
+        named after the plug: ``<name>/<name>.py`` at the repo root or
+        ``plugs/<name>/<name>.py``. The repo must contain exactly one loadable
+        plug, whose declared ``name`` equals its folder. Flat ``<name>.py``
+        files (the old layout) are rejected.
         """
         import tempfile
 
@@ -416,20 +448,41 @@ class Registry:
             except subprocess.CalledProcessError as exc:
                 raise FinError(f"git clone failed: {exc.stderr.strip()}") from exc
 
+            bases = [b for b in (clone, clone / "plugs") if b.is_dir()]
             candidates = [
-                py
-                for base in (clone, clone / "plugs")
-                if base.is_dir()
-                for py in sorted(base.glob("*.py"))
-                if not py.name.startswith((".", "_"))
+                folder / f"{folder.name}.py"
+                for base in bases
+                for folder in sorted(base.iterdir())
+                if folder.is_dir()
+                and not folder.name.startswith((".", "_"))
+                and (folder / f"{folder.name}.py").is_file()
             ]
             plugs = [lp for lp in map(load_plug_file, candidates) if lp is not None]
             if not plugs:
+                flat = any(
+                    not py.name.startswith((".", "_"))
+                    for base in bases
+                    for py in base.glob("*.py")
+                )
+                hint = (
+                    " Flat <name>.py files are no longer supported: move the "
+                    "plug into its own folder, <name>/<name>.py."
+                    if flat
+                    else ""
+                )
                 raise FinError(
                     f"No loadable Fin plug found in {url} (looked for "
-                    "<name>.py at the repo root and under plugs/).",
+                    "<name>/<name>.py at the repo root and under plugs/)." + hint,
                     title="Invalid Plug",
                 )
+            for lp in plugs:
+                if lp.instance.name != lp.path.stem:
+                    raise FinError(
+                        f"The plug in {lp.path.parent.name}/{lp.path.name} "
+                        f"declares name '{lp.instance.name}'; its folder and "
+                        "file must be named after it.",
+                        title="Invalid Plug",
+                    )
             if len(plugs) > 1:
                 names = ", ".join(sorted(lp.instance.name for lp in plugs))
                 raise FinError(

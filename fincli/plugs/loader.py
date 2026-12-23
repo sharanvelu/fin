@@ -5,13 +5,13 @@ Discovery model — one shape, a flat directory of single-file plugs:
     PLUGS_DIR/
       <plug_name>.py      → defines a FinPlug subclass
 
-For development, symlink the fin-plugs repo's ``plugs/`` directory to
-``PLUGS_DIR`` (``ln -s <fin-plugs repo>/plugs ~/.fin/plugs``); installed
-plugs land in the same directory. The loader imports each file and picks one
+For development, fin-plugs' ``scripts/dev_link.py`` symlinks each plug file
+of that checkout (``plugs/<name>/<name>.py``) into ``PLUGS_DIR``; installed
+plugs land in the same directory, always flat. The loader imports each file and picks one
 class extending :class:`FinPlug`; if a file defines several, the pick is
 effectively alphabetical by class name (``inspect.getmembers`` sorts members),
 so define one plug class per file. Git-URL installs reject a repo containing
-multiple plug *files*, but a single file with two subclasses still passes.
+multiple plug *folders*, but a single file with two subclasses still passes.
 The loader instantiates the class, calls ``setup()``, and returns it. The
 plug's type is its declared ``plug_type``. Load failures are reported as
 warnings — one bad plug never crashes Fin.

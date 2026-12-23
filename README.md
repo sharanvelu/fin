@@ -155,10 +155,11 @@ ln -sf "$PWD/fin" /usr/local/bin/fin
 
 For development, plugs still load from the fixed `~/.fin/plugs` directory
 (`PLUGS_DIR` is not configurable independently of `FIN_DATA_DIR`). Point it at
-your plugs checkout once:
+your plugs checkout once — from the fin-plugs checkout, link each plug file
+into it (rerun after adding a plug):
 
 ```bash
-ln -s <fin-plugs repo>/plugs ~/.fin/plugs
+python3 scripts/dev_link.py
 ```
 
 ## Quickstart (Laravel)
@@ -266,9 +267,9 @@ delegated to a plug.
 | Command | Description |
 | ------- | ----------- |
 | `fin plugs list` (alias `ls`) | List installed plugs and their commands. |
-| `fin plugs info <name>` | Show one plug's metadata, path, and the versions `rollback` can restore. |
+| `fin plugs info <name> [--version=X]` | Show a plug's docs from the registry — overview, usage, environment variables, commands and containers — for the installed version (or the latest, or X). An installed plug also shows its path and the versions `rollback` can restore; this part works offline. |
 | `fin plugs search <query>` | Search the remote plug catalog by name/description: latest version, every installable version, and whether an update is available. |
-| `fin plugs install <name\|git-url> [--version=X]` | Install a plug by catalog name — the latest, or a specific version (`fin plugs install redis --version=8.12.2`) — or from a git URL. Refuses if already installed — use `update`, or `uninstall` first. |
+| `fin plugs install <name\|git-url> [--version=X]` | Install a plug by catalog name — the latest, or a specific version (`fin plugs install redis --version=8.12.2`) — or from a git URL whose repo holds exactly one plug folder, `<name>/<name>.py` at its root or `plugs/<name>/<name>.py` (flat `<name>.py` files are rejected). Refuses if already installed — use `update`, or `uninstall` first. |
 | `fin plugs update [name] [--version=X]` | Update a plug to the latest catalog version, or move it to version X (up or down). With no name, updates every installed catalog plug (git-installed and local plugs are skipped). |
 | `fin plugs rollback <name> [--version=X]` | Restore the version the last `update`/`rollback --version` replaced (works offline; repeat to step further back), or install catalog version X. |
 | `fin plugs uninstall <name>` | Remove an installed plug from disk (and its rollback history). |
@@ -462,8 +463,11 @@ by the class's `plug_type` attribute, not by where the file sits:
 imports each file by path and picks a class that subclasses `FinPlug`
 (**only** `FinPlug` subclasses count). If a file defines several, the pick is
 effectively alphabetical by class name — so define one plug class per file.
-Git-URL installs reject a repo containing multiple plug *files*, but a single
-file with two subclasses still passes. The loader instantiates the class and
+A git repo installed with `fin plugs install <git-url>` holds the plug in its
+own folder — `<name>/<name>.py` (with its `README.md`) at the repo root or
+under `plugs/`, the folder named after the plug — and exactly one such folder;
+it is installed flat as `PLUGS_DIR/<name>.py`. A single file with two
+subclasses still passes. The loader instantiates the class and
 calls `setup()`. A bad plug logs a warning and is skipped — it never crashes
 Fin.
 

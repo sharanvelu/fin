@@ -1,6 +1,12 @@
-"""Plug management commands: ``fin plugs list|info|search|install|update|rollback|uninstall``."""
+"""Plug management commands: ``fin plugs list|info|search|install|update|rollback|uninstall``.
+
+``info`` shows a plug's registry docs (README, env vars, commands,
+containers) for any version, installed or not, plus its install details.
+"""
 
 from __future__ import annotations
+
+import re
 
 from fincli.app import EXIT_OK, EXIT_USER
 from fincli.commands import reserved
@@ -15,7 +21,11 @@ from fincli.ui.console import console, error, hint, info, success
     usage="fin plugs <list|info|search|install|update|rollback|uninstall> [name] [--version=X]",
     subcommands=(
         ("list", "List installed plugs (name, version, type, commands)."),
-        ("info <name>", "Show detailed info for an installed plug."),
+        (
+            "info <name>",
+            "Show a plug's docs (env vars, commands, containers) and install "
+            "details; installed or not (--version for another version).",
+        ),
         ("search <query>", "Search the remote plug catalog (with available versions)."),
         (
             "install <name|git-url>",
@@ -31,10 +41,17 @@ from fincli.ui.console import console, error, hint, info, success
         ),
         ("uninstall <name>", "Remove an installed plug."),
     ),
-    options=(("--version=X", "With install/update/rollback: use registry version X."),),
+    options=(
+        (
+            "--version=X",
+            "With info/install/update/rollback: use registry version X.",
+        ),
+    ),
     examples=(
         "fin plugs list",
         "fin plugs search postgres",
+        "fin plugs info postgres",
+        "fin plugs info postgres --version=17.12",
         "fin plugs install laravel",
         "fin plugs install postgres --version=17.12",
         "fin plugs update",
@@ -64,7 +81,7 @@ def plugs(args: list[str]) -> int:
         if sub in ("list", "ls"):
             return _list(registry)
         if sub == "info":
-            return _info(registry, target)
+            return _info(registry, target, version)
         if sub == "search":
             return _search(registry, target)
         if sub == "install":
@@ -82,7 +99,7 @@ def plugs(args: list[str]) -> int:
 
 
 #: Subcommands that accept --version.
-_VERSIONED = ("install", "update", "rollback")
+_VERSIONED = ("info", "install", "update", "rollback")
 
 
 def _parse_args(args: list[str]) -> tuple[list[str], str | None]:
@@ -136,12 +153,56 @@ def _list(registry: Registry) -> int:
     return EXIT_OK
 
 
-def _info(registry: Registry, name: str | None) -> int:
+def _info(registry: Registry, name: str | None, version: str | None) -> int:
+    """A plug's install details (when installed) and its registry docs.
+
+    The docs shown are those of *version*, else of the installed version,
+    else of the registry's latest. A plug that is installed but unknown to
+    the registry (a local or git plug), or a registry that can't be reached,
+    still shows the install details.
+    """
+    from fincli.core.errors import FinError, NotFound
+    from fincli.plugs import catalog
+
     if not name:
-        error("Usage: fin plugs info <name>", title="Invalid Argument")
+        error("Usage: fin plugs info <name> [--version=X]", title="Invalid Argument")
         return EXIT_USER
-    r = registry.get(name)
-    info(f"[bold]{r.name}[/bold] v{r.version}")
+    try:
+        record = registry.get(name)
+    except NotFound:
+        record = None
+
+    wanted = version or (record.version if record else None)
+    try:
+        remote = catalog.fetch_plug_docs(name, wanted)
+    except NotFound as exc:
+        if record is None:
+            raise
+        if version is not None:
+            raise  # an explicit version that the registry doesn't have
+        remote, reason = None, str(exc)
+    except FinError as exc:
+        if record is None:
+            raise
+        remote, reason = None, exc.message
+
+    if record is not None:
+        _print_installed(registry, record)
+    if remote is None:
+        hint(f"No registry docs: {reason}")
+        return EXIT_OK
+    _print_docs(
+        name,
+        remote["version"],
+        remote["docs"],
+        installed=record,
+        pinned=wanted is not None,
+    )
+    return EXIT_OK
+
+
+def _print_installed(registry: Registry, r) -> None:
+    info(f"[bold]{r.name}[/bold] v{r.version} [dim](installed)[/dim]")
     console.print(f"  type:        {r.plug_type}")
     console.print(f"  description: {r.description or '-'}")
     console.print(f"  commands:    {r.commands or '-'}")
@@ -150,7 +211,116 @@ def _info(registry: Registry, name: str | None) -> int:
     if history:
         versions = ", ".join(registry.history_version(p) for p in reversed(history))
         console.print(f"  rollback:    {versions} [dim](newest first)[/dim]")
-    return EXIT_OK
+
+
+#: ``> [!TIP] Title`` callouts in plug READMEs (the docs site's syntax).
+_CALLOUT_RE = re.compile(
+    r"^>\s*\[!(NOTE|INFO|TIP|IMPORTANT|WARNING|WARN|CAUTION)\]\s*(.*)$", re.M | re.I
+)
+#: A fenced-code opening line with extra info after the language.
+_FENCE_INFO_RE = re.compile(r"^(\s*(?:`{3,}|~{3,})[\w+-]*)[ \t]+\S.*$", re.M)
+
+
+def _terminal_markdown(markdown: str) -> str:
+    """The README body with docs-site-only syntax made terminal-friendly.
+
+    Callouts (``> [!TIP] Title``) become a bold ``Tip: Title`` quote line,
+    and fenced-code info strings keep only the language (``dotenv
+    filename=.env`` → ``dotenv``).
+    """
+    text = _CALLOUT_RE.sub(
+        lambda m: (
+            f"> **{m.group(1).capitalize()}"
+            + (f": {m.group(2).strip()}**" if m.group(2).strip() else "**")
+        ),
+        markdown,
+    )
+    return _FENCE_INFO_RE.sub(r"\1", text)
+
+
+def _print_docs(
+    name: str, version: str, docs: dict | None, *, installed, pinned: bool
+) -> None:
+    from rich.markdown import Markdown
+    from rich.rule import Rule
+    from rich.table import Table
+
+    from fincli.plugs import catalog
+
+    console.print()
+    if docs is None:
+        console.print(Rule(f"{name} {version}", style="cyan"))
+        info(f"{name} {version} was published without docs.")
+        return
+    title = f"{docs['title']} · {version}"
+    if installed is not None and installed.version != version:
+        title += f" (installed: {installed.version})"
+    console.print(Rule(f"[bold]{title}[/bold]", style="cyan"))
+    if docs["summary"]:
+        console.print(f"[italic]{docs['summary']}[/italic]")
+    if docs["markdown"].strip():
+        console.print(Markdown(_terminal_markdown(docs["markdown"])))
+
+    manifest = docs["manifest"]
+    env = [v for v in manifest.get("env") or [] if isinstance(v, dict)]
+    if env:
+        table = Table(
+            title="Environment variables", header_style="bold cyan", expand=False
+        )
+        table.add_column("Variable", style="bold")
+        table.add_column("Required")
+        table.add_column("Default")
+        table.add_column("Meaning")
+        for v in env:
+            default = v.get("default")
+            choices = v.get("choices")
+            cell = "-" if default in (None, "") else str(default)
+            if choices:
+                cell += f" [dim]({' | '.join(map(str, choices))})[/dim]"
+            table.add_row(
+                str(v.get("name", "")),
+                "yes" if v.get("required") else "no",
+                cell,
+                str(v.get("description", "")),
+            )
+        console.print(table)
+
+    commands = [c for c in manifest.get("commands") or [] if isinstance(c, dict)]
+    if commands:
+        table = Table(title="Commands", header_style="bold cyan", expand=False)
+        table.add_column("Command", style="bold")
+        table.add_column("Aliases")
+        table.add_column("Help")
+        for c in commands:
+            table.add_row(
+                f"fin {c.get('name', '')}",
+                ", ".join(map(str, c.get("aliases") or [])) or "-",
+                str(c.get("help", "")),
+            )
+        console.print(table)
+
+    for c in [c for c in manifest.get("containers") or [] if isinstance(c, dict)]:
+        table = Table(
+            title=f"Container {c.get('container_name') or c.get('service', '')}",
+            header_style="bold cyan",
+            show_header=False,
+            expand=False,
+        )
+        table.add_column("Property", style="bold")
+        table.add_column("Value")
+        table.add_row("Image", str(c.get("image", "")))
+        table.add_row("Ports", "\n".join(map(str, c.get("ports") or [])) or "-")
+        table.add_row("Volumes", "\n".join(map(str, c.get("volumes") or [])) or "-")
+        if c.get("workdir_mount"):
+            table.add_row("Project mount", f"<project> → {c['workdir_mount']}")
+        if c.get("web_port"):
+            table.add_row("Web port", str(c["web_port"]))
+        console.print(table)
+
+    if installed is None:
+        pin = f" --version={version}" if pinned else ""
+        hint(f"Install with: fin plugs install {name}{pin}")
+    hint(f"Docs: {catalog.docs_page_url(name, version)}")
 
 
 def _search(registry: Registry, query: str | None) -> int:

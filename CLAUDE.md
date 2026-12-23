@@ -32,7 +32,7 @@ touch Docker themselves — Fin's orchestrator does that on their behalf.
 
 ```bash
 python3 -m pip install --user rich docker truststore         # runtime deps (no venv)
-ln -s <fin-plugs checkout>/plugs ~/.fin/plugs     # dev: plugs load from ~/.fin/plugs (PLUGS_DIR); source lives in the separate fin-plugs repo
+python3 scripts/dev_link.py                       # dev, run in the fin-plugs checkout: links each plugs/<name>/<name>.py into ~/.fin/plugs (PLUGS_DIR)
 python3 -m pytest                                 # run the test suite
 python3 -m fincli --help                          # run the CLI from source
 fin up                                            # in a project dir with a FIN_* .env

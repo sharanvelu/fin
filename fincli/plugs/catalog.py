@@ -7,8 +7,9 @@ API over plain HTTPS::
 
     GET /api/v1/plugs?q=<query>                      search (latest versions)
     GET /api/v1/plugs/<name>                         a plug + versions, newest first
-    GET /api/v1/plugs/<name>/versions/<v|latest>     one version (sha256, source_url)
+    GET /api/v1/plugs/<name>/versions/<v|latest>     one version (sha256, source_url, docs_url)
     GET <source_url>                                 {"source": "<the plug file>", ...}
+    GET <docs_url>                                   {"title", "summary", "markdown", "manifest", ...}
 
 The source arrives **inside JSON** from the registry's own origin
 (``source_url``). Corporate proxies block the object store's host that
@@ -26,9 +27,14 @@ carries its image's version, e.g. ``postgres`` 19.0, 18.7, 17.12, 16.16). A
 *yanked* version leaves search and ``latest`` but an exact ``--version``
 still installs it.
 
+A version may carry **docs**: the plug's ``README.md`` (title, summary and a
+Markdown body) and a ``manifest`` generated from the plug (env vars,
+commands, containers), immutable with the version. ``fin plugs info`` shows
+them (:func:`fetch_plug_docs`); the docs site renders the same data.
+
 The rest of Fin only uses :func:`fetch_catalog_document`, :func:`find_entry`,
-:func:`available_versions`, :func:`latest_version`, :func:`search_catalog`
-and :func:`fetch_plug_source`; a catalog entry is a dict with ``name``,
+:func:`available_versions`, :func:`latest_version`, :func:`search_catalog`,
+:func:`fetch_plug_source` and :func:`fetch_plug_docs`; a catalog entry is a dict with ``name``,
 ``type``, ``description``, ``commands``, ``version`` (the latest) and — from
 :func:`plug_detail` / :func:`search_catalog` — ``versions`` (newest first).
 """
@@ -303,18 +309,17 @@ def search_catalog(query: str) -> list[dict]:
     return results
 
 
-def fetch_plug_source(name: str, version: str | None = None) -> str:
-    """Download the source of plug *name*: its latest, or a specific *version*.
+def _version_meta(name: str, version: str | None) -> dict:
+    """The registry's record of one version (``latest`` when *version* is None).
 
-    The file is verified against the version's ``sha256``. Raises
-    :class:`NotFound` for an unknown plug (with did-you-mean suggestions) or
-    version (listing the available ones).
+    Raises :class:`NotFound` for an unknown plug (with did-you-mean
+    suggestions) or version (listing the available ones).
     """
     validate_name(name)
     if version is not None:
         validate_version(version)
     try:
-        meta = _get_json(api_url(name, "versions", version or "latest"))
+        return _get_json(api_url(name, "versions", version or "latest"))
     except urllib.error.HTTPError as exc:  # only 404 escapes _http_get
         if version is None:
             raise _plug_not_found(name) from exc
@@ -324,6 +329,52 @@ def fetch_plug_source(name: str, version: str | None = None) -> str:
             f"Available: {', '.join(versions) or 'none'}."
         ) from exc
 
+
+def docs_page_url(name: str, version: str) -> str:
+    """The docs site's page for one plug version."""
+    return (
+        f"{registry_url()}/docs/plugs/{urllib.parse.quote(name, safe='')}"
+        f"/{urllib.parse.quote(version, safe='')}"
+    )
+
+
+def fetch_plug_docs(name: str, version: str | None = None) -> dict:
+    """The docs of plug *name* at *version* (default: the latest).
+
+    Returns ``{"version": <resolved>, "docs": <docs or None>}``; ``docs`` is
+    the registry's ``{title, summary, markdown, manifest}`` for the version,
+    or None when it was published without docs. Raises :class:`NotFound` for
+    an unknown plug or version.
+    """
+    meta = _version_meta(name, version)
+    resolved = str(meta.get("version") or version or "")
+    docs_url = meta.get("docs_url")
+    if not docs_url:
+        return {"version": resolved, "docs": None}
+    try:
+        docs = _get_json(str(docs_url))
+    except urllib.error.HTTPError:  # 404 no_docs: published without docs
+        return {"version": resolved, "docs": None}
+    manifest = docs.get("manifest")
+    return {
+        "version": resolved,
+        "docs": {
+            "title": str(docs.get("title") or name),
+            "summary": str(docs.get("summary") or ""),
+            "markdown": str(docs.get("markdown") or ""),
+            "manifest": manifest if isinstance(manifest, dict) else {},
+        },
+    }
+
+
+def fetch_plug_source(name: str, version: str | None = None) -> str:
+    """Download the source of plug *name*: its latest, or a specific *version*.
+
+    The file is verified against the version's ``sha256``. Raises
+    :class:`NotFound` for an unknown plug (with did-you-mean suggestions) or
+    version (listing the available ones).
+    """
+    meta = _version_meta(name, version)
     resolved = str(meta.get("version") or version or "")
     expected = str(meta.get("sha256") or "").lower()
     source_url = meta.get("source_url")

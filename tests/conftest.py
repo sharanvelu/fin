@@ -275,7 +275,17 @@ class FakePlugRegistry(list):
         self.files: dict[str, bytes] = {}
         self.yanked: set[tuple[str, str]] = set()
 
-    def publish(self, name: str, version: str, source: str, *, plug_type="ASSET"):
+    def publish(
+        self,
+        name: str,
+        version: str,
+        source: str,
+        *,
+        plug_type="ASSET",
+        docs: dict | None = None,
+    ):
+        """Publish a version; *docs* is the ``/docs`` body (title, summary,
+        markdown, manifest), or None for a version without docs."""
         import hashlib
 
         plug = self.plugs.setdefault(
@@ -289,7 +299,18 @@ class FakePlugRegistry(list):
             "source_url": f"{self.base}/source/{name}/{version}",
             "file_url": url,
             "download_url": f"{self.base}/storage/{name}/{version}/{name}.py",
+            "docs_url": (
+                f"{self.base}/api/v1/plugs/{name}/versions/{version}/docs"
+                if docs is not None
+                else None
+            ),
         }
+        if docs is not None:
+            plug.setdefault("docs", {})[version] = {
+                "name": name,
+                "version": version,
+                **docs,
+            }
         self.files[url] = content
 
     # --- routing -------------------------------------------------------------
@@ -369,6 +390,8 @@ class FakePlugRegistry(list):
                     for v in self._listed(name)
                 ],
             }
+        if len(parts) == 4 and parts[1] == "versions" and parts[3] == "docs":
+            return self.plugs[name].get("docs", {}).get(parts[2])
         if len(parts) == 3 and parts[1] == "versions":
             wanted = parts[2]
             if wanted == "latest":

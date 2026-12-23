@@ -43,7 +43,7 @@ fincli/
     base.py               FinPlug, ContainerSpec, PlugCommand, PlugType
     loader.py             importlib discovery of flat PLUGS_DIR/<name>.py files
     registry.py           SQLite cache (~/.fin/registry.db) + install/update/rollback/uninstall/search ops
-    catalog.py            plug registry API client (search, versions, sha256-verified downloads, over HTTPS)
+    catalog.py            plug registry API client (search, versions, sha256-verified downloads, per-version docs, over HTTPS)
     context.py            PlugContext.exec(...) inside primary container
   commands/               reserved system commands (@reserved decorator)
 tests/                    pytest suite + conftest fixtures
@@ -52,8 +52,11 @@ tests/                    pytest suite + conftest fixtures
 At runtime plugs load from `PLUGS_DIR`, which is fixed at `~/.fin/plugs` (it moves
 with `FIN_DATA_DIR`). Plug source is **not in this repo** — it lives in the
 separate [fin-plugs](https://github.com/sharanvelu/fin-plugs) repo. Users install
-plugs with `fin plugs install <name>`; for development, symlink that checkout's
-`plugs/` dir there once: `ln -s <fin-plugs checkout>/plugs ~/.fin/plugs`. (This
+plugs with `fin plugs install <name>`. That repo keeps one folder per plug
+(`plugs/<name>/<name>.py` + `README.md`, its docs), while `PLUGS_DIR` stays
+flat: for development, run `python3 scripts/dev_link.py` in the fin-plugs
+checkout, which symlinks each plug file into `~/.fin/plugs` (rerun after adding
+a plug). `update`/`rollback` refuse to write through those symlinks. (This
 keeps the tool binary/install immutable while plugs live in the writable user
 data dir.)
 
