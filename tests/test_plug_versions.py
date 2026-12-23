@@ -122,7 +122,7 @@ def test_fetch_specific_version_downloads_its_file(remote):
     assert 'version = "1.0.0"' in source
     assert remote[-2:] == [
         f"{remote.base}/api/v1/plugs/redis/versions/1.0.0",
-        _file_url(remote, "redis", "1.0.0"),
+        remote.plugs["redis"]["versions"]["1.0.0"]["source_url"],
     ]
 
 
@@ -433,14 +433,22 @@ def test_cmd_search_shows_versions(plugs_dir, remote, monkeypatch):
     assert "update available" in cells["Installed"][0]
 
 
-def test_fetch_prefers_the_registry_served_file(remote):
+def test_fetch_prefers_the_json_source(remote):
     catalog.fetch_plug_source("redis", "1.0.0")
-    assert remote[-1] == f"{remote.base}/api/v1/plugs/redis/versions/1.0.0/file"
-    assert not any("/storage/" in url for url in remote)
+    assert remote[-1] == f"{remote.base}/source/redis/1.0.0"
+    assert not any(u.endswith("/file") or "/storage/" in u for u in remote)
 
 
-def test_fetch_falls_back_to_download_url_without_file_url(remote):
+def test_fetch_falls_back_to_file_url_without_source_url(remote):
     meta = remote.plugs["redis"]["versions"]["1.0.0"]
+    del meta["source_url"]
+    assert 'version = "1.0.0"' in catalog.fetch_plug_source("redis", "1.0.0")
+    assert remote[-1] == meta["file_url"]
+
+
+def test_fetch_falls_back_to_download_url_without_other_urls(remote):
+    meta = remote.plugs["redis"]["versions"]["1.0.0"]
+    del meta["source_url"]
     content = remote.files.pop(meta.pop("file_url"))
     remote.files[meta["download_url"]] = content
     assert 'version = "1.0.0"' in catalog.fetch_plug_source("redis", "1.0.0")
