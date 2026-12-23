@@ -7,7 +7,7 @@ exist and of what type" without importing every plug on every invocation.
 The registry also backs the ``fin plugs`` commands:
     list / info / search / install / update / rollback / uninstall
 
-``search``, ``install`` and ``update`` talk to the remote catalog repo over
+``search``, ``install`` and ``update`` talk to the Fin plug registry API over
 plain HTTPS (see :mod:`fincli.plugs.catalog`). Every plug file that ``update``
 or ``rollback`` replaces is first copied to ``PLUG_HISTORY_DIR/<name>/`` so
 ``rollback`` can restore it. A second table records where each plug was
@@ -278,7 +278,7 @@ class Registry:
         target = version or catalog.latest_version(entry)
         if target == record.version:
             return PlugChange(record.name, record.version, target, "unchanged")
-        source = catalog.fetch_plug_source(record.name, version, document=document)
+        source = catalog.fetch_plug_source(record.name, version)
         lp = self._validate_downloaded(record.name, version, source)
         new_version = str(lp.instance.version)
         self._archive(record)

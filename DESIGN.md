@@ -72,9 +72,9 @@ the only place that produces terminal output, and all Docker work goes through
 - **`fincli/config.py`** — `Config`, the central holder of *system*
   configuration: the network name, filesystem paths (`DATA_DIR`, `PLUGS_DIR`,
   `REGISTRY_DB`, `CONFIG_FILE`, `certs_dir()`), shared asset credentials, label
-  keys, proxy settings, and the remote plug-catalog URLs. Only four values read
-  the environment at class-definition time — `FIN_DATA_DIR`, `FIN_PROXY_IMAGE`,
-  `FIN_PLUGS_REPO_RAW`, and `FIN_PLUGS_CATALOG_URL`. The rest are
+  keys, proxy settings, and the plug registry URL. Only three values read
+  the environment at class-definition time — `FIN_DATA_DIR`, `FIN_PROXY_IMAGE`
+  and `FIN_PLUGS_REGISTRY_URL`. The rest are
   fixed: the network name (`fin`), the `DATA_DIR`-relative `PLUGS_DIR` /
   `REGISTRY_DB` / `CONFIG_FILE` / `certs_dir()` (so they all move with
   `FIN_DATA_DIR`), and the shared-asset credentials (`fin` / `password`). Tests
@@ -132,9 +132,10 @@ the only place that produces terminal output, and all Docker work goes through
 - **`registry.py`** — the SQLite cache + the `fin plugs` operations
   (list/info/search/install/update/rollback/uninstall), the per-plug rollback
   history, and where each plug was installed from.
-- **`catalog.py`** — the remote-catalog client: fetches `catalog.json` and
-  plug files (latest or a specific version) from the fin-plugs repo over plain
-  HTTPS (`Config.PLUGS_CATALOG_URL` / `Config.PLUGS_REPO_RAW`).
+- **`catalog.py`** — the plug registry client: searches plugs, lists their
+  versions and downloads plug files (latest or a specific version, verified
+  against the published sha256) from the registry's public API over plain
+  HTTPS (`Config.PLUGS_REGISTRY_URL`).
 - **`context.py`** — `PlugContext`, the execution context handed to plug command
   handlers; exposes `exec(...)` to run inside the primary container. Pass
   `interactive=True` for commands that open a session the user types into
@@ -306,35 +307,45 @@ type, with what commands" without importing every plug on every invocation.
   `description`, `commands`, `path`). It runs implicitly on `all`/`get`/`by_type`
   (via `refresh=True`) and after install/uninstall, so the cache never drifts
   meaningfully from disk. Failed plugs are simply absent.
-- `install(<name>)` fetches `plugs/<name>.py` from the fin-plugs repo over plain
-  HTTPS (raw.githubusercontent.com; base URL `Config.PLUGS_REPO_RAW`, overridable
-  via `FIN_PLUGS_REPO_RAW`), validates it loads as a `FinPlug` whose declared name
+- `install(<name>)` downloads the plug's latest version from the plug registry
+  (`Config.PLUGS_REGISTRY_URL`, overridable via `FIN_PLUGS_REGISTRY_URL`),
+  checks it against the published sha256, validates it loads as a `FinPlug` whose declared name
   matches, and writes it to `PLUGS_DIR/<name>.py`. `install(<git-url>)`
   clones into a temp dir, requires exactly one loadable plug file (repo root
   or `plugs/`), and installs it the same flat way.
-- `search(query)` filters the generated `catalog.json` that the fin-plugs
-  release workflow publishes as an asset of each release
-  (`Config.PLUGS_CATALOG_URL`, default the repo's `releases/latest/download`
-  URL) by name/description and adds each entry's installed version.
+- `search(query)` asks the registry for plugs matching name/description
+  (`GET /api/v1/plugs?q=`), fetches each match's installable versions
+  (`GET /api/v1/plugs/<name>`) and adds the installed version.
 
 ### Plug versions
 
-Each released plug version is pinned by a `<plug>/<version>` git tag in
-fin-plugs. An asset plug's version is its pinned image's version (`redis`
+fin-plugs publishes every plug version to the **plug registry** (hosted by the
+docs site, `fin-site`; design in its `REGISTRY.md`), where a published version
+is immutable. An asset plug's version is its pinned image's version (`redis`
 `8.12.2` runs `redis:8.12.2-alpine`); a plug-only change adds a `-N` revision
 (`8.12.2-1`); app plugs whose image comes from `.env` keep their own semver.
 Versions are dotted numbers plus an optional revision, compared numerically
-(`8.12.2` < `8.12.2-1` < `8.12.3`); fin-plugs CI enforces the scheme. It also
-tags new versions as they reach master, and rejects PRs that change an already
-tagged plug without a new version, so a tag's file never changes.
-`catalog.json` (schema 2) adds per plug `versions` (newest first) and, at the
-top level, `version_files_base_url`
-(`https://raw.githubusercontent.com/sharanvelu/fin-plugs/refs/tags/{name}/{version}`),
-to which the entry's `file` is appended. Schema-1 readers ignore both.
+(`8.12.2` < `8.12.2-1` < `8.12.3`); fin-plugs CI enforces the scheme and
+publishes new versions as they reach master. The client uses the public API:
 
-- `install(name, version=X)` downloads from that tag URL (the version must be
-  listed in the catalog) and checks the file declares the requested name and
-  version. Without a version, the latest file still comes from master.
+| Call | Used for |
+| ---- | -------- |
+| `GET /api/v1/plugs[?q=]` | search; the snapshot `update_all` works against |
+| `GET /api/v1/plugs/<name>` | a plug's installable versions, newest first |
+| `GET /api/v1/plugs/<name>/versions/<v\|latest>` | one version's `sha256` + `file_url` |
+| `GET <file_url>` | the plug file, served by the registry itself |
+
+Files come from the registry's own origin (`file_url`), not via the
+`download_url` redirect to object storage, whose host corporate proxies often
+block; `download_url` is only a fallback for a registry without `file_url`.
+
+A *yanked* version leaves lists and `latest`, but an exact version still
+resolves, so pinned installs keep working.
+
+- `install(name, version=X)` downloads that version (an unknown one lists the
+  available versions), rejects a file whose sha256 differs from the published
+  one, and checks the file declares the requested name and version. Without a
+  version, it installs the registry's latest.
 - `update(name[, version])` replaces an installed catalog plug with the latest
   or version X (lower versions are allowed); `update_all()` does it for every
   installed plug, reporting per-plug results instead of stopping at the first

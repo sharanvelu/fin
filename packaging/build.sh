@@ -55,11 +55,14 @@ rm -rf build dist/fin "dist/${ARTIFACT}"
 #   imported at runtime by external plug files (which do `from fincli... import`).
 # --collect-submodules docker + --copy-metadata docker: the Docker SDK and the
 #   importlib.metadata version lookup it performs.
+# --collect-submodules truststore: OS trust-store TLS; its per-platform
+#   backends (_macos / _windows / _openssl) are picked at import time.
 python3 -m PyInstaller \
   --name fin \
   --paths "$REPO_ROOT" \
   --collect-submodules fincli \
   --collect-submodules docker \
+  --collect-submodules truststore \
   --copy-metadata docker \
   --distpath dist \
   --workpath build \

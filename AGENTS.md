@@ -18,13 +18,13 @@ install.sh                installer for END USERS: downloads a prebuilt binary f
 packaging/build.sh        builds the standalone binary (PyInstaller onedir) → dist/fin-<os>-<arch>.tar.gz
 packaging/fin_entry.py    PyInstaller entry point (calls fincli.__main__:main)
 .github/workflows/            CI: PR gates (tests, code-style, static-analysis, build-check, pr-title, dependency-review) + codeql, dependabot auto-merge, run cleanup, release (tag.yml → build.yml); see .github/CI.md
-pyproject.toml            packaging; [project.scripts] fin = fincli.__main__:main; deps: rich, docker; dev: pytest, pytest-mock, pytest-cov + pinned ruff/mypy
+pyproject.toml            packaging; [project.scripts] fin = fincli.__main__:main; deps: rich, docker, truststore; dev: pytest, pytest-mock, pytest-cov + pinned ruff/mypy
 fincli/
   __main__.py             entrypoint + argv dispatch (main())
   resolver.py             reserved → FIN_APP → FIN_PLUGS → GLOBAL
   help.py                 command overview + per-command help pages
   app.py                  App singleton; EXIT_OK/EXIT_USER/EXIT_SYSTEM
-  config.py               Config: paths, network, label keys, asset creds, catalog URLs (read from env)
+  config.py               Config: paths, network, label keys, asset creds, plug registry URL (read from env)
   core/
     docker_client.py      DockerService singleton + get_docker()
     env.py                ProjectEnv, EnvSpec/EnvVar validation
@@ -43,7 +43,7 @@ fincli/
     base.py               FinPlug, ContainerSpec, PlugCommand, PlugType
     loader.py             importlib discovery of flat PLUGS_DIR/<name>.py files
     registry.py           SQLite cache (~/.fin/registry.db) + install/update/rollback/uninstall/search ops
-    catalog.py            remote fin-plugs catalog client (catalog.json + plug files, latest or a tagged version, over HTTPS)
+    catalog.py            plug registry API client (search, versions, sha256-verified downloads, over HTTPS)
     context.py            PlugContext.exec(...) inside primary container
   commands/               reserved system commands (@reserved decorator)
 tests/                    pytest suite + conftest fixtures
