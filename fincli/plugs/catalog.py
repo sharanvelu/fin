@@ -7,8 +7,13 @@ API over plain HTTPS::
 
     GET /api/v1/plugs?q=<query>                      search (latest versions)
     GET /api/v1/plugs/<name>                         a plug + versions, newest first
-    GET /api/v1/plugs/<name>/versions/<v|latest>     one version (sha256, download_url)
-    GET <download_url>                               302 -> short-lived file URL
+    GET /api/v1/plugs/<name>/versions/<v|latest>     one version (sha256, file_url)
+    GET <file_url>                                   the plug file itself
+
+The file comes from the registry's own origin (``file_url``), not from the
+object store that ``download_url`` redirects to: corporate proxies often
+block the storage host. ``download_url`` is only a fallback for a registry
+without ``file_url``.
 
 Every download is checked against the version's ``sha256``. The base URL is
 :attr:`fincli.config.Config.PLUGS_REGISTRY_URL` (env-overridable via
@@ -318,7 +323,7 @@ def fetch_plug_source(name: str, version: str | None = None) -> str:
         ) from exc
 
     resolved = str(meta.get("version") or version or "")
-    url = meta.get("download_url")
+    url = meta.get("file_url") or meta.get("download_url")
     expected = str(meta.get("sha256") or "").lower()
     if not url or not expected:
         raise FinError(

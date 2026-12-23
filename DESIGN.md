@@ -332,8 +332,12 @@ publishes new versions as they reach master. The client uses the public API:
 | ---- | -------- |
 | `GET /api/v1/plugs[?q=]` | search; the snapshot `update_all` works against |
 | `GET /api/v1/plugs/<name>` | a plug's installable versions, newest first |
-| `GET /api/v1/plugs/<name>/versions/<v\|latest>` | one version's `sha256` + `download_url` |
-| `GET <download_url>` | `302` to a short-lived object-store URL of the file |
+| `GET /api/v1/plugs/<name>/versions/<v\|latest>` | one version's `sha256` + `file_url` |
+| `GET <file_url>` | the plug file, served by the registry itself |
+
+Files come from the registry's own origin (`file_url`), not via the
+`download_url` redirect to object storage, whose host corporate proxies often
+block; `download_url` is only a fallback for a registry without `file_url`.
 
 A *yanked* version leaves lists and `latest`, but an exact version still
 resolves, so pinned installs keep working.

@@ -283,10 +283,11 @@ class FakePlugRegistry(list):
             {"type": plug_type, "description": f"{name} plug", "versions": {}},
         )
         content = source.encode()
-        url = f"{self.base}/files/{name}/{version}/{name}.py"
+        url = f"{self.base}/api/v1/plugs/{name}/versions/{version}/file"
         plug["versions"][version] = {
             "sha256": hashlib.sha256(content).hexdigest(),
-            "download_url": url,
+            "file_url": url,
+            "download_url": f"{self.base}/storage/{name}/{version}/{name}.py",
         }
         self.files[url] = content
 
