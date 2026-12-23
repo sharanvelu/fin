@@ -404,13 +404,27 @@ def test_cmd_usage_errors(plugs_dir, args):
     assert pc.plugs(args) == EXIT_USER
 
 
-def test_cmd_search_shows_versions(plugs_dir, remote, monkeypatch):
-    from fincli.ui import console as ui_console
+class _PrintRecorder:
+    """Stands in for the module's ``console``: records what is printed.
 
+    Replaces the module attribute rather than patching ``console.print``:
+    ``console`` is a lazy proxy, and pytest's ``monkeypatch.setattr`` does not
+    see attributes that only exist on the wrapped Rich console.
+    """
+
+    def __init__(self) -> None:
+        self.printed: list = []
+
+    def print(self, *args, **_kwargs) -> None:
+        self.printed.extend(args)
+
+
+def test_cmd_search_shows_versions(plugs_dir, remote, monkeypatch):
     pc.plugs(["install", "redis", "--version=1.0.0"])
-    printed = []
-    monkeypatch.setattr(ui_console.console, "print", lambda *a, **k: printed.extend(a))
+    recorder = _PrintRecorder()
+    monkeypatch.setattr(pc, "console", recorder)
     assert pc.plugs(["search", "redis"]) == EXIT_OK
+    printed = recorder.printed
     (table,) = printed
     cells = {col.header: list(col._cells) for col in table.columns}
     assert cells["Versions"] == ["1.2.0, 1.1.0, 1.0.0"]
