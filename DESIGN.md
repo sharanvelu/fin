@@ -130,10 +130,11 @@ the only place that produces terminal output, and all Docker work goes through
   name — define one plug class per file), instantiates it, calls `setup()`,
   and degrades gracefully on failure.
 - **`registry.py`** — the SQLite cache + the `fin plugs` operations
-  (list/info/install/uninstall/search).
+  (list/info/search/install/update/rollback/uninstall), the per-plug rollback
+  history, and where each plug was installed from.
 - **`catalog.py`** — the remote-catalog client: fetches `catalog.json` and
-  plug files from the fin-plugs repo over plain HTTPS
-  (`Config.PLUGS_CATALOG_URL` / `Config.PLUGS_REPO_RAW`).
+  plug files (latest or a specific version) from the fin-plugs repo over plain
+  HTTPS (`Config.PLUGS_CATALOG_URL` / `Config.PLUGS_REPO_RAW`).
 - **`context.py`** — `PlugContext`, the execution context handed to plug command
   handlers; exposes `exec(...)` to run inside the primary container. Pass
   `interactive=True` for commands that open a session the user types into
@@ -314,7 +315,51 @@ type, with what commands" without importing every plug on every invocation.
 - `search(query)` filters the generated `catalog.json` that the fin-plugs
   release workflow publishes as an asset of each release
   (`Config.PLUGS_CATALOG_URL`, default the repo's `releases/latest/download`
-  URL) by name/description and flags installed entries.
+  URL) by name/description and adds each entry's installed version.
+
+### Plug versions
+
+Each released plug version is pinned by a `<plug>/<version>` git tag in
+fin-plugs, pointing at the last commit that declared that version. fin-plugs CI
+tags new versions as they reach master, and rejects PRs that change an already
+tagged plug without bumping its version, so a tag's file never changes.
+`catalog.json` (schema 2) adds per plug `versions` (newest first) and, at the
+top level, `version_files_base_url`
+(`https://raw.githubusercontent.com/sharanvelu/fin-plugs/refs/tags/{name}/{version}`),
+to which the entry's `file` is appended. Schema-1 readers ignore both.
+
+- `install(name, version=X)` downloads from that tag URL (the version must be
+  listed in the catalog) and checks the file declares the requested name and
+  version. Without a version, the latest file still comes from master.
+- `update(name[, version])` replaces an installed catalog plug with the latest
+  or version X (lower versions are allowed); `update_all()` does it for every
+  installed plug, reporting per-plug results instead of stopping at the first
+  failure. Plugs installed from git are skipped: the `plug_sources` table
+  (name → `catalog`/`git` + URL) records where each plug came from and, unlike
+  the `plugs` cache, survives `sync()`. Plugs installed before it existed count
+  as catalog plugs.
+- Before replacing a file, `update`/`rollback` copy it to
+  `Config.PLUG_HISTORY_DIR/<name>/<n>-<version>.py` (outside `PLUGS_DIR`, so
+  it is never loaded; the newest 10 are kept). `rollback(name)` restores the
+  newest entry and consumes it, so repeating it steps further back; it needs no
+  network and works for git plugs. `rollback(name, version)` is
+  `update(name, version)`.
+- After writing a plug file, its cached `.pyc` is deleted: the import system
+  trusts bytecode whose recorded source size and mtime (whole seconds) match,
+  so swapping between same-length versions (1.0.0 ↔ 1.2.0) within one second
+  would otherwise keep loading the old code.
+- `update`/`rollback` refuse when `PLUGS_DIR` is a symlink: that is the
+  development setup (a fin-plugs checkout), whose tracked files Fin must not
+  overwrite.
+
+**TODO — plug service.** Tags on GitHub are an interim backend. The plan is a
+separate Next.js app that Fin calls over REST: one endpoint returns a plug's
+available versions (used by `search` and `list`), another returns a
+(pre-signed) S3 URL to download a given version's file (used by
+`install`/`update`/`rollback --version`). Only `catalog.find_entry`,
+`available_versions`, `latest_version` and `fetch_plug_source` know where
+versions come from, so the switch stays inside `catalog.py`; the registry,
+rollback history and CLI flags stay as they are.
 
 One file per plug (rather than package dirs grouped by type) makes the install
 URL deterministic from the name alone — `<repo raw>/plugs/<name>.py` — so

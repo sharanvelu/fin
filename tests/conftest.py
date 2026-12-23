@@ -172,6 +172,7 @@ def isolate_config(tmp_path, monkeypatch):
     monkeypatch.setattr(Config, "DATA_DIR", data_dir)
     monkeypatch.setattr(Config, "CONFIG_FILE", data_dir / "config.json")
     monkeypatch.setattr(Config, "REGISTRY_DB", data_dir / "registry.db")
+    monkeypatch.setattr(Config, "PLUG_HISTORY_DIR", data_dir / "plug-history")
     # Default PLUGS_DIR -> empty tmp tree; plug-loading tests override it.
     plugs_dir = tmp_path / "plugs-empty"
     plugs_dir.mkdir()
