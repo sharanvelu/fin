@@ -286,6 +286,7 @@ class FakePlugRegistry(list):
         url = f"{self.base}/api/v1/plugs/{name}/versions/{version}/file"
         plug["versions"][version] = {
             "sha256": hashlib.sha256(content).hexdigest(),
+            "source_url": f"{self.base}/source/{name}/{version}",
             "file_url": url,
             "download_url": f"{self.base}/storage/{name}/{version}/{name}.py",
         }
@@ -319,6 +320,18 @@ class FakePlugRegistry(list):
         self.append(url)
         if url in self.files:
             return self.files[url]
+        for name, plug in self.plugs.items():
+            for version, meta in plug["versions"].items():
+                if meta.get("source_url") == url and meta["file_url"] in self.files:
+                    content = self.files[meta["file_url"]]
+                    return json.dumps(
+                        {
+                            "name": name,
+                            "version": version,
+                            "sha256": meta["sha256"],
+                            "source": content.decode("utf-8"),
+                        }
+                    ).encode()
         parsed = urllib.parse.urlsplit(url)
         prefix = "/api/v1/plugs"
         if f"{parsed.scheme}://{parsed.netloc}" != self.base or not (

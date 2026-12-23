@@ -7,13 +7,15 @@ API over plain HTTPS::
 
     GET /api/v1/plugs?q=<query>                      search (latest versions)
     GET /api/v1/plugs/<name>                         a plug + versions, newest first
-    GET /api/v1/plugs/<name>/versions/<v|latest>     one version (sha256, file_url)
-    GET <file_url>                                   the plug file itself
+    GET /api/v1/plugs/<name>/versions/<v|latest>     one version (sha256, source_url)
+    GET <source_url>                                 {"source": "<the plug file>", ...}
 
-The file comes from the registry's own origin (``file_url``), not from the
-object store that ``download_url`` redirects to: corporate proxies often
-block the storage host. ``download_url`` is only a fallback for a registry
-without ``file_url``.
+The source arrives **inside JSON** from the registry's own origin
+(``source_url``). Corporate proxies block the object store's host that
+``download_url`` redirects to, and TLS-inspecting proxies (Zscaler's Cloud
+Sandbox, …) hold back plain file downloads such as ``file_url`` for minutes
+of analysis, but API JSON passes straight through. ``file_url`` and
+``download_url`` are fallbacks for a registry without ``source_url``.
 
 Every download is checked against the version's ``sha256``. The base URL is
 :attr:`fincli.config.Config.PLUGS_REGISTRY_URL` (env-overridable via
@@ -323,15 +325,25 @@ def fetch_plug_source(name: str, version: str | None = None) -> str:
         ) from exc
 
     resolved = str(meta.get("version") or version or "")
-    url = meta.get("file_url") or meta.get("download_url")
     expected = str(meta.get("sha256") or "").lower()
+    source_url = meta.get("source_url")
+    url = source_url or meta.get("file_url") or meta.get("download_url")
     if not url or not expected:
         raise FinError(
             f"The plug registry returned no download for {name} {resolved}.",
             title="Catalog Error",
         )
     try:
-        content = _http_get(str(url))
+        if source_url:
+            source = _get_json(str(source_url)).get("source")
+            if not isinstance(source, str):
+                raise FinError(
+                    f"The plug registry returned no source for {name} {resolved}.",
+                    title="Catalog Error",
+                )
+            content = source.encode("utf-8")
+        else:
+            content = _http_get(str(url))
     except urllib.error.HTTPError as exc:
         raise NotFound(
             f"Plug '{name}' version {resolved} is listed in the registry but "
