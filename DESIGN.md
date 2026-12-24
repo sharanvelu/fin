@@ -124,8 +124,12 @@ the only place that produces terminal output, and all Docker work goes through
 - **`base.py`** — the `FinPlug` base class and the declarative value objects
   `ContainerSpec`, `PortMapping`, `VolumeMount`, `PlugCommand`, plus the
   `PlugType` enum (`APP`/`ASSET`/`GLOBAL`).
-- **`loader.py`** — `importlib`-based discovery over the flat plugs directory
-  (`PLUGS_DIR/<name>.py`); imports each file, picks a `FinPlug` subclass
+- **`loader.py`** — `importlib`-based discovery over the plug folders
+  (`PLUGS_DIR/<name>/<name>.py`; nothing else in a folder is imported). A
+  flat `<name>.py` from an older Fin is first moved into its folder
+  (`migrate_flat_plugs`; a flat symlink to a checkout's `<name>/<name>.py`
+  becomes a link to that folder; skipped when `PLUGS_DIR` itself is a
+  symlink). It imports each file, picks a `FinPlug` subclass
   (if a file defines several, the pick is effectively alphabetical by class
   name — define one plug class per file), instantiates it, calls `setup()`,
   and degrades gracefully on failure.
@@ -134,8 +138,13 @@ the only place that produces terminal output, and all Docker work goes through
   history, and where each plug was installed from.
 - **`catalog.py`** — the plug registry client: searches plugs, lists their
   versions and downloads plug files (latest or a specific version, verified
-  against the published sha256) from the registry's public API over plain
-  HTTPS (`Config.PLUGS_REGISTRY_URL`).
+  against the published sha256), and fetches a version's docs
+  (`fetch_plug_docs`), from the registry's public API over plain HTTPS
+  (`Config.PLUGS_REGISTRY_URL`).
+- **`docs.py`** — the plug README beside each installed plug
+  (`PLUGS_DIR/<name>/README.md`): parse/render its frontmatter, read/write/
+  clear it, and `describe(plug)`, which builds the env / commands /
+  containers tables `fin plugs info` shows (§7).
 - **`context.py`** — `PlugContext`, the execution context handed to plug command
   handlers; exposes `exec(...)` to run inside the primary container. Pass
   `interactive=True` for commands that open a session the user types into
@@ -294,10 +303,10 @@ entrypoints, and the dashboard at `traefik.localhost`. Because routing is
 label-driven, starting any correctly-labelled container is sufficient to route
 it — the proxy needs no per-project configuration.
 
-## 7. The registry: SQLite over flat plug files
+## 7. The registry: SQLite over plug folders
 
-The **plugs on disk are the source of truth** — flat `PLUGS_DIR/<name>.py`
-files, one per plug. A plug's type comes from its declared `plug_type`, never
+The **plugs on disk are the source of truth** — `PLUGS_DIR/<name>/<name>.py`,
+one folder per plug (the fin-plugs repo's shape), its `README.md` beside it. A plug's type comes from its declared `plug_type`, never
 from its location. The SQLite cache at
 `~/.fin/registry.db` exists only so Fin can answer "what plugs exist, of what
 type, with what commands" without importing every plug on every invocation.
@@ -310,9 +319,12 @@ type, with what commands" without importing every plug on every invocation.
 - `install(<name>)` downloads the plug's latest version from the plug registry
   (`Config.PLUGS_REGISTRY_URL`, overridable via `FIN_PLUGS_REGISTRY_URL`),
   checks it against the published sha256, validates it loads as a `FinPlug` whose declared name
-  matches, and writes it to `PLUGS_DIR/<name>.py`. `install(<git-url>)`
-  clones into a temp dir, requires exactly one loadable plug file (repo root
-  or `plugs/`), and installs it the same flat way.
+  matches, and writes it to `PLUGS_DIR/<name>/<name>.py`. `install(<git-url>)`
+  clones into a temp dir, requires exactly one loadable plug folder —
+  `<name>/<name>.py` at the repo root or `plugs/<name>/<name>.py`, the
+  folder, file and declared name all equal (fin-plugs' layout) — and installs
+  it the same way, README included. Flat `<name>.py` files in a repo are rejected with a
+  message naming the folder layout.
 - `search(query)` asks the registry for plugs matching name/description
   (`GET /api/v1/plugs?q=`), fetches each match's installable versions
   (`GET /api/v1/plugs/<name>`) and adds the installed version.
@@ -334,6 +346,7 @@ publishes new versions as they reach master. The client uses the public API:
 | `GET /api/v1/plugs/<name>` | a plug's installable versions, newest first |
 | `GET /api/v1/plugs/<name>/versions/<v\|latest>` | one version's `sha256` + `source_url` |
 | `GET <source_url>` | `{"source": …}`: the plug file inside JSON |
+| `GET <docs_url>` | `{title, summary, markdown, manifest}`: the version's docs (`fin plugs info`); `docs_url` is null, or the call 404s, for a version published without docs |
 
 The source arrives inside JSON from the registry's own origin. Corporate
 proxies block the object store's host that `download_url` redirects to, and
@@ -366,23 +379,38 @@ resolves, so pinned installs keep working.
   trusts bytecode whose recorded source size and mtime (whole seconds) match,
   so swapping between same-length versions (1.0.0 ↔ 1.2.0) within one second
   would otherwise keep loading the old code.
-- `update`/`rollback` refuse when `PLUGS_DIR` is a symlink: that is the
-  development setup (a fin-plugs checkout), whose tracked files Fin must not
+- `update`/`rollback` refuse to write through a symlink — `PLUGS_DIR` itself,
+  a plug folder (fin-plugs' `scripts/dev_link.py` links each one) or a plug
+  file: that is a development checkout, whose tracked files Fin must not
   overwrite.
+  `update_all` skips such plugs; `uninstall` removes only the link.
+- Docs are immutable per version, so the installed version's README lives in
+  the plug folder (`PLUGS_DIR/<name>/README.md`; `fincli/plugs/docs.py`),
+  always written together with the plug file. A registry install fetches it
+  from `docs_url` (best effort: a failure never fails the install). A git
+  install copies the repo's `<name>/README.md`. `update` replaces it,
+  `_archive` keeps the replaced one as `PLUG_HISTORY_DIR/<name>/<n>-<version>.md`
+  beside the replaced file, history `rollback` restores it offline, and
+  `uninstall` removes the folder. A dev-linked folder is never written to:
+  its README is the checkout's own.
+- `info(name[, version])` for the installed version reads only from disk: the
+  folder's README rendered as terminal Markdown, and the env vars, commands and
+  containers tables built from the **installed plug** (`docs.describe`, the
+  registry manifest's shape), so they always match the code that runs. That
+  works for git and local plugs too. A registry plug with no README in its folder
+  (installed before READMEs were saved) has it fetched once and saved. Any
+  other version, or a plug that isn't installed, is read from the registry,
+  tables from its published manifest, and never saved. The docs-site URL is
+  shown only for registry plugs.
 
-**TODO — plug service.** Tags on GitHub are an interim backend. The plan is a
-separate Next.js app that Fin calls over REST: one endpoint returns a plug's
-available versions (used by `search` and `list`), another returns a
-(pre-signed) S3 URL to download a given version's file (used by
-`install`/`update`/`rollback --version`). Only `catalog.find_entry`,
-`available_versions`, `latest_version` and `fetch_plug_source` know where
-versions come from, so the switch stays inside `catalog.py`; the registry,
-rollback history and CLI flags stay as they are.
+Only `catalog.py` knows where versions come from, so the registry, rollback
+history and CLI flags don't depend on the backend.
 
-One file per plug (rather than package dirs grouped by type) makes the install
-URL deterministic from the name alone — `<repo raw>/plugs/<name>.py` — so
-installs need no git binary, no GitHub API, and no listing round-trip; the
-trade-off is that a plug can never grow beyond a single module. SQLite is
+A plug is one module (rather than a package), so it can never grow beyond a
+single file; its folder holds that file and its README, the same in fin-plugs
+and in `PLUGS_DIR`. Installs once fetched raw GitHub URLs
+(`<repo raw>/plugs/<name>.py`); that scheme is retired, and only the registry
+API is used. SQLite is
 chosen over a JSON blob because it gives indexed by-type/by-name queries for
 free and is a stdlib dependency.
 
@@ -470,8 +498,8 @@ Fin is delivered two ways, and a full install always has **two parts**: the
   `pyproject.toml` and the repo-root `fin` bash launcher both run the module
   against system Python — no freezing step.
 
-**Plugs are never bundled.** They stay uncompiled `.py` files directly under
-`~/.fin/plugs` (one `<name>.py` per plug) and are imported at runtime by the
-loader (§7), regardless of whether Fin itself is the binary or the source.
-Users install them with `fin plugs install <name>`; developers symlink the
-fin-plugs checkout's `plugs/` directory there.
+**Plugs are never bundled.** They stay uncompiled `.py` files under
+`~/.fin/plugs` (one `<name>/<name>.py` folder per plug) and are imported at
+runtime by the loader (§7), regardless of whether Fin itself is the binary or
+the source. Users install them with `fin plugs install <name>`; developers
+link the fin-plugs checkout's plug folders there (`scripts/dev_link.py`).

@@ -37,8 +37,8 @@ a declarative plugin system, and a single audited path to the Docker daemon.
   Python classes that describe containers and contribute commands. Catalog plugs
   cover Laravel, Django, MySQL, PostgreSQL, Redis and MinIO
   (`fin plugs install <name>`); you can write your own. See the official
-  [fin-plugs catalog](https://github.com/sharanvelu/fin-plugs) — or run
-  `fin plugs search` — for the full, up-to-date list.
+  [fin-plugs](https://github.com/sharanvelu/fin-plugs) repo, published to the
+  plug registry — or run `fin plugs search` — for the full, up-to-date list.
 - **Automatic routing.** A built-in Traefik proxy routes web-exposed containers
   by hostname (`Host(...)` / wildcard `HostRegexp`) — no port juggling.
 - **Shared assets.** One MySQL/Postgres/Redis/MinIO container is shared across
@@ -155,11 +155,15 @@ ln -sf "$PWD/fin" /usr/local/bin/fin
 
 For development, plugs still load from the fixed `~/.fin/plugs` directory
 (`PLUGS_DIR` is not configurable independently of `FIN_DATA_DIR`). Point it at
-your plugs checkout once:
+your plugs checkout once — from the fin-plugs checkout, symlink each plug
+folder into it (rerun after adding a plug):
 
 ```bash
-ln -s <fin-plugs repo>/plugs ~/.fin/plugs
+python3 scripts/dev_link.py
 ```
+
+`fin plugs update`/`rollback` refuse to write through those links; switch
+versions with git in the checkout instead.
 
 ## Quickstart (Laravel)
 
@@ -238,7 +242,7 @@ delegated to a plug.
 
 | Command | Description |
 | ------- | ----------- |
-| `fin up` | Ensure the proxy, start enabled assets, start the primary app container, auto-create the DB. Requires `FIN_APP`. Offers to install any missing `FIN_APP`/`FIN_PLUGS` plugs from the catalog first. |
+| `fin up` | Ensure the proxy, start enabled assets, start the primary app container, auto-create the DB. Requires `FIN_APP`. Offers to install any missing `FIN_APP`/`FIN_PLUGS` plugs from the plug registry first. |
 | `fin down [asset\|all] [-f]` | Stop **and remove** containers. No scope = this project; `asset` = shared assets; `all` = everything Fin-managed. Running containers shut down gracefully before removal; `-f`/`--force` skips the graceful stop and force-removes immediately. |
 | `fin stop [asset\|all]` | Stop containers without removing them. Same scopes as `down`. (`-f` is ignored — only `down` force-removes.) |
 | `fin config enable\|disable\|get\|list` | Manage which **asset** plugs auto-start with `up`. |
@@ -266,12 +270,12 @@ delegated to a plug.
 | Command | Description |
 | ------- | ----------- |
 | `fin plugs list` (alias `ls`) | List installed plugs and their commands. |
-| `fin plugs info <name>` | Show one plug's metadata, path, and the versions `rollback` can restore. |
-| `fin plugs search <query>` | Search the remote plug catalog by name/description: latest version, every installable version, and whether an update is available. |
-| `fin plugs install <name\|git-url> [--version=X]` | Install a plug by catalog name — the latest, or a specific version (`fin plugs install redis --version=8.12.2`) — or from a git URL. Refuses if already installed — use `update`, or `uninstall` first. |
+| `fin plugs info <name> [--version=X]` | Show a plug's docs — overview, usage, environment variables, commands and containers. For the installed version this works offline: the README saved at install time, with the tables read from the installed plug, plus its path and the versions `rollback` can restore. Another version (X), or a plug that isn't installed, is read from the registry. |
+| `fin plugs search <query>` | Search the plug registry by name/description: latest version, every installable version, and whether an update is available. |
+| `fin plugs install <name\|git-url> [--version=X]` | Install a plug by catalog name — the latest, or a specific version (`fin plugs install redis --version=8.12.2`) — or from a git URL whose repo holds exactly one plug folder, `<name>/<name>.py` at its root or `plugs/<name>/<name>.py` (flat `<name>.py` files are rejected). Refuses if already installed — use `update`, or `uninstall` first. |
 | `fin plugs update [name] [--version=X]` | Update a plug to the latest catalog version, or move it to version X (up or down). With no name, updates every installed catalog plug (git-installed and local plugs are skipped). |
 | `fin plugs rollback <name> [--version=X]` | Restore the version the last `update`/`rollback --version` replaced (works offline; repeat to step further back), or install catalog version X. |
-| `fin plugs uninstall <name>` | Remove an installed plug from disk (and its rollback history). |
+| `fin plugs uninstall <name>` | Remove an installed plug's folder (plug file + README) and its rollback history. A dev-linked folder loses only the link. |
 
 ### AI agents
 
@@ -450,20 +454,27 @@ The first match wins. Plug lookup is lazy and de-duplicated by plug name.
 
 ## Writing a plug
 
-A plug is a single Python file in the plugs directory; its type is declared
-by the class's `plug_type` attribute, not by where the file sits:
+A plug is a folder in the plugs directory holding one Python file and its
+docs; its type is declared by the class's `plug_type` attribute, not by where
+the file sits:
 
 ```
 <PLUGS_DIR>/
-  <name>.py                   # one FinPlug subclass; filename == plug name
+  <name>/
+    <name>.py                 # one FinPlug subclass; folder == file == plug name
+    README.md                 # its docs, shown by `fin plugs info` (optional)
 ```
 
 `PLUGS_DIR` is fixed at `~/.fin/plugs` (it moves with `FIN_DATA_DIR`). The loader
 imports each file by path and picks a class that subclasses `FinPlug`
 (**only** `FinPlug` subclasses count). If a file defines several, the pick is
 effectively alphabetical by class name — so define one plug class per file.
-Git-URL installs reject a repo containing multiple plug *files*, but a single
-file with two subclasses still passes. The loader instantiates the class and
+A git repo installed with `fin plugs install <git-url>` holds the plug in its
+own folder — `<name>/<name>.py` (with its `README.md`) at the repo root or
+under `plugs/`, the folder named after the plug — and exactly one such folder;
+it is installed as `PLUGS_DIR/<name>/`, README included (a single file with
+two subclasses still passes that check). The README is frontmatter `title` +
+`summary`, then Markdown. The loader instantiates the class and
 calls `setup()`. A bad plug logs a warning and is skipped — it never crashes
 Fin.
 
@@ -485,11 +496,14 @@ change adds a revision (`8.12.2-1`). App plugs whose image comes from your
 `update` and `rollback` downloads that version from the registry; a *yanked*
 version no longer shows up in search or as the latest, but `--version` still
 installs it. Whenever `update` or
-`rollback` replaces a plug, the old file is kept in `~/.fin/plug-history/<name>/`
+`rollback` replaces a plug, the old file (and its README) is kept in `~/.fin/plug-history/<name>/`
 (the last 10 per plug), which is what a plain `fin plugs rollback <name>`
-restores. If `~/.fin/plugs` is a symlink to a fin-plugs checkout (the
-development setup), `update` and `rollback` refuse to overwrite it — switch
-versions with git there instead.
+restores. The plug's `README.md` sits in its folder and moves with it
+(replaced on update, restored on rollback), so `fin plugs info` works offline.
+Plugs installed by an older Fin as flat `~/.fin/plugs/<name>.py` files are
+moved into their folders automatically. If `~/.fin/plugs`, or a plug folder in
+it, is a symlink to a fin-plugs checkout (the development setup), `update` and
+`rollback` refuse to overwrite it — switch versions with git there instead.
 
 **Plugs are declarative.** A plug returns `ContainerSpec` / `PlugCommand`
 objects and asks `PlugContext` to exec inside a running container — it must never
@@ -498,7 +512,7 @@ call Docker itself. All Docker work happens in Fin's own code, through
 
 ### Minimal ASSET plug
 
-`<PLUGS_DIR>/memcached.py`:
+`<PLUGS_DIR>/memcached/memcached.py`:
 
 ```python
 from __future__ import annotations
@@ -529,7 +543,7 @@ Enable it to auto-start with `fin config enable memcached`, or list it in
 
 ### Minimal APP plug
 
-`<PLUGS_DIR>/static.py`:
+`<PLUGS_DIR>/static/static.py`:
 
 ```python
 from __future__ import annotations
@@ -651,10 +665,10 @@ and exits with code `2`.
 (or `FIN_PLUG`) set in the project's `.env`.
 
 **"Plugs Not Installed"** — `fin up` detects plugs named in `FIN_APP`/`FIN_PLUGS`
-that aren't installed and offers to install them from the catalog; declining
+that aren't installed and offers to install them from the plug registry; declining
 (or a failed install) aborts with the manual `fin plugs install <name>`
 commands to run. Check what's installed with `fin plugs list`
-(`~/.fin/plugs/<name>.py`).
+(`~/.fin/plugs/<name>/<name>.py`).
 
 **The `fin` command isn't found** — the installer warns if its chosen bin
 directory isn't on your `PATH`. Add it, e.g. `export PATH="$HOME/.local/bin:$PATH"`.

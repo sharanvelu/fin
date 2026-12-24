@@ -136,14 +136,27 @@ def test_uninstall_removes_file_and_resyncs(registry):
         registry.get("redis", refresh=False)
 
 
-def test_uninstall_removes_flat_file(registry, plug_factory):
-    plug_factory(
+def test_uninstall_removes_the_plug_folder(registry, plug_factory):
+    path = plug_factory(
         Config.PLUGS_DIR, name="flatty", class_name="Flatty", plug_type="GLOBAL"
     )
+    (path.parent / "README.md").write_text("docs\n")
     registry.sync()
-    path = registry.uninstall("flatty")
-    assert path == Config.PLUGS_DIR / "flatty.py"
-    assert not path.exists()
+    assert registry.uninstall("flatty") == Config.PLUGS_DIR / "flatty" / "flatty.py"
+    assert not (Config.PLUGS_DIR / "flatty").exists()
+
+
+def test_uninstall_of_a_linked_folder_removes_only_the_link(
+    registry, plug_factory, tmp_path
+):
+    source = plug_factory(
+        tmp_path / "checkout", name="dev", class_name="Dev", plug_type="GLOBAL"
+    )
+    (Config.PLUGS_DIR / "dev").symlink_to(source.parent, target_is_directory=True)
+    registry.sync()
+    registry.uninstall("dev")
+    assert not (Config.PLUGS_DIR / "dev").exists()
+    assert source.is_file()
 
 
 # --------------------------------------------------------------------------- #
@@ -155,7 +168,7 @@ def _catalog_source(name="postgres", class_name="Postgres", plug_type="ASSET"):
     return plug_source(name=name, class_name=class_name, plug_type=plug_type)
 
 
-def test_install_from_catalog_writes_flat_file(registry, monkeypatch):
+def test_install_from_catalog_writes_the_plug_folder(registry, monkeypatch):
     from fincli.plugs import catalog
 
     monkeypatch.setattr(
@@ -163,8 +176,13 @@ def test_install_from_catalog_writes_flat_file(registry, monkeypatch):
         "fetch_plug_source",
         lambda name, version=None, **_: _catalog_source(name=name),
     )
+    monkeypatch.setattr(
+        catalog,
+        "fetch_plug_docs",
+        lambda name, version=None: {"version": version, "docs": None},
+    )
     dest = registry.install("postgres")
-    assert dest == Config.PLUGS_DIR / "postgres.py"
+    assert dest == Config.PLUGS_DIR / "postgres" / "postgres.py"
     assert dest.is_file()
     record = registry.get("postgres")
     assert record.plug_type == "ASSET"
@@ -182,7 +200,7 @@ def test_install_from_catalog_rejects_invalid_source(registry, monkeypatch):
     with pytest.raises(FinError) as exc:
         registry.install("postgres")
     assert exc.value.title == "Invalid Plug"
-    assert not (Config.PLUGS_DIR / "postgres.py").exists()
+    assert not (Config.PLUGS_DIR / "postgres").exists()
 
 
 def test_install_from_catalog_rejects_name_mismatch(registry, monkeypatch):
@@ -198,7 +216,7 @@ def test_install_from_catalog_rejects_name_mismatch(registry, monkeypatch):
     with pytest.raises(FinError) as exc:
         registry.install("postgres")
     assert exc.value.title == "Invalid Plug"
-    assert not (Config.PLUGS_DIR / "postgres.py").exists()
+    assert not (Config.PLUGS_DIR / "postgres").exists()
 
 
 def test_install_from_catalog_refuses_already_installed(registry, monkeypatch):
@@ -264,11 +282,48 @@ def _make_git_plug_repo(base, files: dict[str, str]):
 def test_install_from_git_single_plug(registry, tmp_path):
     repo = _make_git_plug_repo(
         tmp_path / "gitrepo",
-        {"plugs/memcached.py": _catalog_source(name="memcached", class_name="Mc")},
+        {
+            "plugs/memcached/memcached.py": _catalog_source(
+                name="memcached", class_name="Mc"
+            ),
+            "plugs/memcached/README.md": "---\ntitle: Memcached\n---\n",
+        },
     )
     dest = registry.install("ignored", repo_url=str(repo))
-    assert dest == Config.PLUGS_DIR / "memcached.py"
+    assert dest == Config.PLUGS_DIR / "memcached" / "memcached.py"
     assert registry.get("memcached").plug_type == "ASSET"
+
+
+def test_install_from_git_plug_folder_at_repo_root(registry, tmp_path):
+    repo = _make_git_plug_repo(
+        tmp_path / "gitrepo",
+        {"memcached/memcached.py": _catalog_source(name="memcached", class_name="Mc")},
+    )
+    dest = registry.install("ignored", repo_url=str(repo))
+    assert dest == Config.PLUGS_DIR / "memcached" / "memcached.py"
+
+
+@pytest.mark.parametrize("path", ["memcached.py", "plugs/memcached.py"])
+def test_install_from_git_rejects_the_flat_layout(registry, tmp_path, path):
+    repo = _make_git_plug_repo(
+        tmp_path / "gitrepo",
+        {path: _catalog_source(name="memcached", class_name="Mc")},
+    )
+    with pytest.raises(FinError) as exc:
+        registry.install("ignored", repo_url=str(repo))
+    assert exc.value.title == "Invalid Plug"
+    assert "no longer supported" in exc.value.message
+    assert not (Config.PLUGS_DIR / "memcached").exists()
+
+
+def test_install_from_git_rejects_a_misnamed_folder(registry, tmp_path):
+    repo = _make_git_plug_repo(
+        tmp_path / "gitrepo",
+        {"plugs/cache/cache.py": _catalog_source(name="memcached", class_name="Mc")},
+    )
+    with pytest.raises(FinError) as exc:
+        registry.install("ignored", repo_url=str(repo))
+    assert "declares name 'memcached'" in exc.value.message
 
 
 def test_install_from_git_no_plug_raises(registry, tmp_path):
@@ -282,8 +337,8 @@ def test_install_from_git_multiple_plugs_raises(registry, tmp_path):
     repo = _make_git_plug_repo(
         tmp_path / "gitrepo",
         {
-            "plugs/one.py": _catalog_source(name="one", class_name="One"),
-            "plugs/two.py": _catalog_source(name="two", class_name="Two"),
+            "plugs/one/one.py": _catalog_source(name="one", class_name="One"),
+            "plugs/two/two.py": _catalog_source(name="two", class_name="Two"),
         },
     )
     with pytest.raises(FinError) as exc:
@@ -294,7 +349,7 @@ def test_install_from_git_multiple_plugs_raises(registry, tmp_path):
 def test_install_from_git_refuses_already_installed(registry, tmp_path):
     repo = _make_git_plug_repo(
         tmp_path / "gitrepo",
-        {"laravel.py": _catalog_source(name="laravel", class_name="Laravel")},
+        {"laravel/laravel.py": _catalog_source(name="laravel", class_name="Laravel")},
     )
     with pytest.raises(FinError) as exc:
         registry.install("ignored", repo_url=str(repo))

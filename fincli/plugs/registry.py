@@ -1,6 +1,6 @@
 """Plugin registry — SQLite-cached metadata over the installed plugs.
 
-The plugs on disk (flat ``PLUGS_DIR/<name>.py`` files) are the source of
+The plugs on disk (``PLUGS_DIR/<name>/<name>.py``) are the source of
 truth; this SQLite cache (``~/.fin/registry.db``) lets Fin answer "what plugs
 exist and of what type" without importing every plug on every invocation.
 
@@ -10,7 +10,9 @@ The registry also backs the ``fin plugs`` commands:
 ``search``, ``install`` and ``update`` talk to the Fin plug registry API over
 plain HTTPS (see :mod:`fincli.plugs.catalog`). Every plug file that ``update``
 or ``rollback`` replaces is first copied to ``PLUG_HISTORY_DIR/<name>/`` so
-``rollback`` can restore it. A second table records where each plug was
+``rollback`` can restore it. Each plug's folder also holds the installed
+version's ``README.md`` (see :mod:`fincli.plugs.docs`), written, archived and
+restored together with the plug file. A second table records where each plug was
 installed from (catalog or git); unlike the plug cache it survives ``sync``.
 """
 
@@ -24,7 +26,7 @@ from pathlib import Path
 
 from fincli.config import Config
 from fincli.core.errors import FinError, NotFound
-from fincli.plugs.loader import load_all
+from fincli.plugs.loader import load_all, plug_file
 
 
 @dataclass
@@ -174,11 +176,11 @@ class Registry:
     def install(
         self, name: str, *, version: str | None = None, repo_url: str | None = None
     ) -> Path:
-        """Install a single-file plug into ``PLUGS_DIR/<name>.py``.
+        """Install a plug into ``PLUGS_DIR/<name>/<name>.py`` (+ its README).
 
-        A plain name fetches the plug from the official catalog repo — its
-        latest version, or *version* when given; a git URL clones the repo and
-        installs the one plug file it contains.
+        A plain name fetches the plug from the plug registry — its latest
+        version, or *version* when given; a git URL clones the repo and
+        installs the one plug folder (``<name>/<name>.py``) it contains.
         """
         url = repo_url or (name if _looks_like_git(name) else None)
         if url is None:
@@ -204,8 +206,28 @@ class Registry:
             catalog.validate_version(version)
         self._refuse_if_installed(name)
         source = catalog.fetch_plug_source(name, version)
-        self._validate_downloaded(name, version, source)
-        return self._place(name, source)
+        lp = self._validate_downloaded(name, version, source)
+        dest = self._place(name, source)
+        self._save_registry_docs(dest, name, str(lp.instance.version))
+        return dest
+
+    @staticmethod
+    def _save_registry_docs(dest: Path, name: str, version: str) -> None:
+        """Write the registry's README of *name* at *version* beside *dest*.
+
+        Best effort: a failure (offline, an older registry) leaves no README
+        and never fails the install; ``fin plugs info`` then fetches it.
+        """
+        from fincli.plugs import catalog, docs
+
+        docs.clear(dest)
+        try:
+            remote = catalog.fetch_plug_docs(name, version)
+        except (FinError, OSError, ValueError):
+            return
+        if remote["docs"] is not None:
+            d = remote["docs"]
+            docs.save(dest, docs.render_readme(d["title"], d["summary"], d["markdown"]))
 
     # --- update / rollback ------------------------------------------------------
     def update(self, name: str, *, version: str | None = None) -> PlugChange:
@@ -221,6 +243,7 @@ class Registry:
         if version is not None:
             catalog.validate_version(version)
         record = self.get(name)
+        self._refuse_if_dev_link(record)
         return self._update(record, version, catalog.fetch_catalog_document())
 
     def update_all(self) -> list[PlugChange]:
@@ -235,6 +258,17 @@ class Registry:
         document = catalog.fetch_catalog_document()
         results = []
         for record in self.all():
+            if _is_dev_link(Path(record.path)):
+                results.append(
+                    PlugChange(
+                        record.name,
+                        record.version,
+                        None,
+                        "skipped",
+                        "development symlink",
+                    )
+                )
+                continue
             try:
                 results.append(self._update(record, None, document))
             except NotFound:
@@ -282,7 +316,8 @@ class Registry:
         lp = self._validate_downloaded(record.name, version, source)
         new_version = str(lp.instance.version)
         self._archive(record)
-        self._place(record.name, source)
+        dest = self._place(record.name, source)
+        self._save_registry_docs(dest, record.name, new_version)
         self._set_source(record.name, "catalog")
         return PlugChange(
             record.name,
@@ -302,6 +337,7 @@ class Registry:
         if version is not None:
             return self.update(name, version=version)
         record = self.get(name)
+        self._refuse_if_dev_link(record)
         history = self.history(name)
         if not history:
             raise FinError(
@@ -313,7 +349,8 @@ class Registry:
         previous = history[-1]
         source = previous.read_text(encoding="utf-8")
         lp = self._validate_source(name, source)
-        self._place(name, source)
+        dest = self._place(name, source)
+        self._restore_docs(dest, previous)
         previous.unlink()
         return PlugChange(name, record.version, str(lp.instance.version), "restored")
 
@@ -338,9 +375,28 @@ class Registry:
         directory.mkdir(parents=True, exist_ok=True)
         existing = self.history(record.name)
         index = _history_index(existing[-1]) + 1 if existing else 1
-        shutil.copyfile(current, directory / f"{index:04d}-{record.version}.py")
+        archived = directory / f"{index:04d}-{record.version}.py"
+        shutil.copyfile(current, archived)
+        from fincli.plugs import docs
+
+        readme = docs.readme_path(current)
+        if readme.is_file():
+            shutil.copyfile(readme, archived.with_suffix(".md"))
         for stale in self.history(record.name)[:-HISTORY_LIMIT]:
             stale.unlink()
+            stale.with_suffix(".md").unlink(missing_ok=True)
+
+    @staticmethod
+    def _restore_docs(dest: Path, previous: Path) -> None:
+        """Bring back the README archived with *previous* (or drop the README)."""
+        from fincli.plugs import docs
+
+        readme = previous.with_suffix(".md")
+        if readme.is_file():
+            docs.save(dest, readme.read_text(encoding="utf-8"))
+            readme.unlink()
+        else:
+            docs.clear(dest)
 
     def _validate_downloaded(self, name: str, version: str | None, source: str):
         """Validate a catalog download: a real plug, the right name/version."""
@@ -371,6 +427,23 @@ class Registry:
                 title="Development Plugs Directory",
             )
 
+    @staticmethod
+    def _refuse_if_dev_link(record: PlugRecord) -> None:
+        """Refuse to overwrite a plug linked in from a checkout.
+
+        fin-plugs' ``scripts/dev_link.py`` links each plug folder into
+        PLUGS_DIR; writing through the link would change the checkout.
+        """
+        path = Path(record.path)
+        if _is_dev_link(path):
+            link = path if path.is_symlink() else path.parent
+            raise FinError(
+                f"{link} is a symlink to {link.resolve()} (a development "
+                "checkout); Fin won't overwrite plug files there. Switch plug "
+                "versions with git in that checkout instead.",
+                title="Development Plugs Directory",
+            )
+
     # --- install sources --------------------------------------------------------
     def _set_source(self, name: str, source: str, location: str = "") -> None:
         self._conn.execute(
@@ -379,6 +452,10 @@ class Registry:
             (name, source, location),
         )
         self._conn.commit()
+
+    def source(self, name: str) -> tuple[str, str]:
+        """Where an installed plug came from: ``(catalog|git, location)``."""
+        return self._source(name)
 
     def _source(self, name: str) -> tuple[str, str]:
         """``(source, location)`` of an installed plug.
@@ -391,10 +468,13 @@ class Registry:
         return (row["source"], row["location"]) if row else ("catalog", "")
 
     def _install_from_git(self, url: str) -> Path:
-        """Clone a plug repo and install the one ``<name>.py`` plug in it.
+        """Clone a plug repo and install the one plug folder in it.
 
-        Plug files are looked for in the clone's root and in its ``plugs/``
-        sub-directory; the repo must contain exactly one loadable plug.
+        A plug is a folder holding ``<name>.py`` (and its ``README.md``),
+        named after the plug: ``<name>/<name>.py`` at the repo root or
+        ``plugs/<name>/<name>.py``. The repo must contain exactly one loadable
+        plug, whose declared ``name`` equals its folder. Flat ``<name>.py``
+        files (the old layout) are rejected.
         """
         import tempfile
 
@@ -416,20 +496,41 @@ class Registry:
             except subprocess.CalledProcessError as exc:
                 raise FinError(f"git clone failed: {exc.stderr.strip()}") from exc
 
+            bases = [b for b in (clone, clone / "plugs") if b.is_dir()]
             candidates = [
-                py
-                for base in (clone, clone / "plugs")
-                if base.is_dir()
-                for py in sorted(base.glob("*.py"))
-                if not py.name.startswith((".", "_"))
+                folder / f"{folder.name}.py"
+                for base in bases
+                for folder in sorted(base.iterdir())
+                if folder.is_dir()
+                and not folder.name.startswith((".", "_"))
+                and (folder / f"{folder.name}.py").is_file()
             ]
             plugs = [lp for lp in map(load_plug_file, candidates) if lp is not None]
             if not plugs:
+                flat = any(
+                    not py.name.startswith((".", "_"))
+                    for base in bases
+                    for py in base.glob("*.py")
+                )
+                hint = (
+                    " Flat <name>.py files are no longer supported: move the "
+                    "plug into its own folder, <name>/<name>.py."
+                    if flat
+                    else ""
+                )
                 raise FinError(
                     f"No loadable Fin plug found in {url} (looked for "
-                    "<name>.py at the repo root and under plugs/).",
+                    "<name>/<name>.py at the repo root and under plugs/)." + hint,
                     title="Invalid Plug",
                 )
+            for lp in plugs:
+                if lp.instance.name != lp.path.stem:
+                    raise FinError(
+                        f"The plug in {lp.path.parent.name}/{lp.path.name} "
+                        f"declares name '{lp.instance.name}'; its folder and "
+                        "file must be named after it.",
+                        title="Invalid Plug",
+                    )
             if len(plugs) > 1:
                 names = ", ".join(sorted(lp.instance.name for lp in plugs))
                 raise FinError(
@@ -440,12 +541,19 @@ class Registry:
             lp = plugs[0]
             name = catalog.validate_name(lp.instance.name)
             self._refuse_if_installed(name)
-            return self._place(name, lp.path.read_text(encoding="utf-8"))
+            dest = self._place(name, lp.path.read_text(encoding="utf-8"))
+            from fincli.plugs import docs
+
+            readme = docs.readme_path(lp.path)
+            docs.clear(dest)
+            if readme.is_file():
+                docs.save(dest, readme.read_text(encoding="utf-8"))
+            return dest
 
     def _refuse_if_installed(self, name: str) -> None:
         """Raise FinError if *name* already exists on disk or in the cache."""
-        dest = Config.PLUGS_DIR / f"{name}.py"
-        existing = str(dest) if dest.exists() else None
+        dest = plug_file(name)
+        existing = str(dest.parent) if dest.parent.exists() else None
         if existing is None:
             try:
                 existing = self.get(name).path
@@ -479,20 +587,29 @@ class Registry:
     def _place(self, name: str, source: str) -> Path:
         """Write the validated plug source to PLUGS_DIR and re-sync."""
         Config.ensure_dirs()
-        Config.PLUGS_DIR.mkdir(parents=True, exist_ok=True)
-        dest = Config.PLUGS_DIR / f"{name}.py"
+        dest = plug_file(name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(source, encoding="utf-8")
         _drop_bytecode(dest)
         self.sync()
         return dest
 
     def uninstall(self, name: str) -> Path:
-        """Remove an installed plug file from disk."""
+        """Remove an installed plug (its folder) from disk.
+
+        A folder linked in from a checkout loses only the link.
+        """
         record = self.get(name)
         path = Path(record.path)
         if not path.is_file():
             raise NotFound(f"Plug '{name}' not found on disk at {path}.")
-        path.unlink()
+        folder = path.parent
+        if folder.is_symlink():
+            folder.unlink()
+        elif folder.parent == Config.PLUGS_DIR:
+            shutil.rmtree(folder)  # never follows a symlinked plug file
+        else:
+            path.unlink()
         shutil.rmtree(Config.PLUG_HISTORY_DIR / name, ignore_errors=True)
         self._conn.execute("DELETE FROM plug_sources WHERE name = ?", (name,))
         self._conn.commit()
@@ -531,3 +648,8 @@ def _looks_like_git(value: str) -> bool:
     return value.startswith(
         ("http://", "https://", "git@", "ssh://")
     ) or value.endswith(".git")
+
+
+def _is_dev_link(path: Path) -> bool:
+    """Whether the plug file at *path*, or its folder, is a dev symlink."""
+    return path.is_symlink() or path.parent.is_symlink()

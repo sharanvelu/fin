@@ -7,8 +7,8 @@ from the project's ``.env`` file (see :mod:`fincli.core.env`).
 The values are intentionally centralised so they can be changed in one place.
 Plugs live under ``DATA_DIR/plugs`` (``~/.fin/plugs``) — a stable, writable,
 per-user location, so a compiled binary can load user-installed plugs from the
-host rather than from inside the bundle. For development, symlink your plugs
-working tree there: ``ln -s <repo>/plugs ~/.fin/plugs``.
+host rather than from inside the bundle. For development, link a fin-plugs
+checkout's plug folders there: ``python3 scripts/dev_link.py`` in that checkout.
 """
 
 from __future__ import annotations
@@ -38,20 +38,21 @@ class Config:
     #: Per-user data directory for Fin (config, sqlite registry, certs, plugs).
     DATA_DIR: Path = _env_path("FIN_DATA_DIR", Path.home() / ".fin")
 
-    #: Directory holding the plugs, one flat ``<name>.py`` file per plug.
+    #: Directory holding the plugs, one folder per plug: ``<name>/<name>.py``
+    #: and its ``README.md`` (the fin-plugs repo's shape).
     #: Fixed under DATA_DIR (``~/.fin/plugs``) — a stable host location so a
     #: compiled binary loads user-installed plugs from disk rather than from
-    #: inside the bundle. For development, symlink the fin-plugs repo's
-    #: ``plugs/`` directory here (``ln -s <fin-plugs repo>/plugs
-    #: ~/.fin/plugs``).
+    #: inside the bundle. For development, fin-plugs'
+    #: ``scripts/dev_link.py`` symlinks each of its plug folders in here.
     PLUGS_DIR: Path = DATA_DIR / "plugs"
 
     #: SQLite registry caching installed-plug metadata for fast lookup.
     REGISTRY_DB: Path = DATA_DIR / "registry.db"
 
     #: Plug files replaced by ``fin plugs update``/``rollback``, kept per plug
-    #: (``<name>/<n>-<version>.py``) so ``fin plugs rollback <name>`` can
-    #: restore the previous one. Outside PLUGS_DIR so they are never loaded.
+    #: (``<name>/<n>-<version>.py``, with its README as ``<n>-<version>.md``)
+    #: so ``fin plugs rollback <name>`` can restore the previous one. Outside
+    #: PLUGS_DIR so they are never loaded.
     PLUG_HISTORY_DIR: Path = DATA_DIR / "plug-history"
 
     # --- Plug registry -------------------------------------------------------

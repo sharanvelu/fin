@@ -336,6 +336,35 @@ def test_dev_symlinked_plugs_dir_is_never_overwritten(tmp_path, monkeypatch, rem
         reg.close()
 
 
+@pytest.mark.parametrize("linked", ["folder", "file"])
+def test_dev_linked_plug_is_never_overwritten(tmp_path, monkeypatch, remote, linked):
+    """scripts/dev_link.py links each plug folder (older versions: each file);
+    Fin must not write through either link."""
+    source = write_plug(
+        tmp_path / "checkout", name="redis", class_name="Redis", plug_type="ASSET"
+    )
+    before = source.read_text()
+    plugs = tmp_path / "plugs"
+    plugs.mkdir()
+    if linked == "folder":
+        (plugs / "redis").symlink_to(source.parent, target_is_directory=True)
+    else:
+        (plugs / "redis").mkdir()
+        (plugs / "redis" / "redis.py").symlink_to(source)
+    monkeypatch.setattr(Config, "PLUGS_DIR", plugs)
+    remote.publish("redis", "9.9.9", _source("redis", "9.9.9"))
+    reg = Registry()
+    try:
+        for action in (lambda: reg.update("redis"), lambda: reg.rollback("redis")):
+            with pytest.raises(FinError, match="development checkout"):
+                action()
+        [result] = reg.update_all()
+        assert (result.status, result.detail) == ("skipped", "development symlink")
+        assert source.read_text() == before
+    finally:
+        reg.close()
+
+
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #

@@ -193,7 +193,7 @@ def write_plug(
     description: str = "",
     body_extra: str = "",
 ) -> Path:
-    """Write a minimal flat FinPlug file ``plugs_dir/<name>.py``.
+    """Write a minimal FinPlug as ``plugs_dir/<name>/<name>.py``.
 
     Returns the file path.
     """
@@ -205,10 +205,11 @@ def write_plug(
         description=description,
         body_extra=body_extra,
     )
-    plugs_dir.mkdir(parents=True, exist_ok=True)
-    flat = plugs_dir / f"{name}.py"
-    flat.write_text(source, encoding="utf-8")
-    return flat
+    folder = plugs_dir / name
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.py"
+    path.write_text(source, encoding="utf-8")
+    return path
 
 
 def plug_source(
@@ -275,7 +276,17 @@ class FakePlugRegistry(list):
         self.files: dict[str, bytes] = {}
         self.yanked: set[tuple[str, str]] = set()
 
-    def publish(self, name: str, version: str, source: str, *, plug_type="ASSET"):
+    def publish(
+        self,
+        name: str,
+        version: str,
+        source: str,
+        *,
+        plug_type="ASSET",
+        docs: dict | None = None,
+    ):
+        """Publish a version; *docs* is the ``/docs`` body (title, summary,
+        markdown, manifest), or None for a version without docs."""
         import hashlib
 
         plug = self.plugs.setdefault(
@@ -289,7 +300,18 @@ class FakePlugRegistry(list):
             "source_url": f"{self.base}/source/{name}/{version}",
             "file_url": url,
             "download_url": f"{self.base}/storage/{name}/{version}/{name}.py",
+            "docs_url": (
+                f"{self.base}/api/v1/plugs/{name}/versions/{version}/docs"
+                if docs is not None
+                else None
+            ),
         }
+        if docs is not None:
+            plug.setdefault("docs", {})[version] = {
+                "name": name,
+                "version": version,
+                **docs,
+            }
         self.files[url] = content
 
     # --- routing -------------------------------------------------------------
@@ -369,6 +391,8 @@ class FakePlugRegistry(list):
                     for v in self._listed(name)
                 ],
             }
+        if len(parts) == 4 and parts[1] == "versions" and parts[3] == "docs":
+            return self.plugs[name].get("docs", {}).get(parts[2])
         if len(parts) == 3 and parts[1] == "versions":
             wanted = parts[2]
             if wanted == "latest":

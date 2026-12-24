@@ -1,4 +1,4 @@
-"""Tests for fincli.plugs.loader — discovery of flat <name>.py plug files."""
+"""Tests for fincli.plugs.loader — discovery of <name>/<name>.py plug folders."""
 
 from __future__ import annotations
 
@@ -11,7 +11,22 @@ from fincli.plugs.loader import (
     load_all,
     load_by_name,
     load_plug_file,
+    migrate_flat_plugs,
+    plug_file,
 )
+
+SOURCE = (
+    "from fincli.plugs.base import FinPlug, PlugType\n"
+    "class P(FinPlug):\n"
+    "    name = {name!r}\n"
+    "    plug_type = PlugType.APP\n"
+)
+
+
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
 
 
 @pytest.fixture
@@ -64,12 +79,19 @@ def test_load_all_multiple_types(plugs_dir, plug_factory):
 
 def test_load_all_skips_underscore_dot_and_non_py(plugs_dir, plug_factory):
     plug_factory(plugs_dir, name="real", class_name="Real", plug_type="APP")
-    (plugs_dir / "_helper.py").write_text("X = 1\n")
-    (plugs_dir / ".hidden.py").write_text("X = 1\n")
+    _write(plugs_dir / "_helper" / "_helper.py", SOURCE.format(name="h"))
+    _write(plugs_dir / ".hidden" / ".hidden.py", SOURCE.format(name="x"))
     (plugs_dir / "notes.txt").write_text("not a plug\n")
-    (plugs_dir / "somedir").mkdir()  # directories are not plugs any more
+    (plugs_dir / "empty").mkdir()  # a folder without empty.py
+    _write(plugs_dir / "real" / "helper.py", SOURCE.format(name="other"))
     loaded = load_all()
-    assert [lp.name for lp in loaded] == ["real"]
+    assert [lp.name for lp in loaded] == ["real"]  # only <name>/<name>.py loads
+
+
+def test_the_readme_beside_a_plug_is_not_a_plug(plugs_dir, plug_factory):
+    path = plug_factory(plugs_dir, name="real", class_name="Real", plug_type="APP")
+    (path.parent / "README.md").write_text("---\ntitle: Real\n---\n")
+    assert [lp.name for lp in load_all()] == ["real"]
 
 
 def test_load_plug_file_no_finplug_subclass(plugs_dir):
@@ -109,13 +131,8 @@ def test_load_by_name_unknown_returns_none(plugs_dir):
 
 
 def test_load_by_name_fallback_to_declared_name(plugs_dir):
-    # File name differs from the declared plug name.
-    (plugs_dir / "filename.py").write_text(
-        "from fincli.plugs.base import FinPlug, PlugType\n"
-        "class P(FinPlug):\n"
-        "    name='declaredname'\n"
-        "    plug_type=PlugType.APP\n"
-    )
+    # Folder name differs from the declared plug name.
+    _write(plugs_dir / "filename" / "filename.py", SOURCE.format(name="declaredname"))
     lp = load_by_name("declaredname")
     assert lp is not None
     assert lp.instance.name == "declaredname"
@@ -123,13 +140,68 @@ def test_load_by_name_fallback_to_declared_name(plugs_dir):
 
 def test_load_all_only_counts_class_defined_in_module(plugs_dir):
     # A module that imports FinPlug but defines no subclass of its own.
-    (plugs_dir / "importer.py").write_text(
-        "from fincli.plugs.base import FinPlug  # imported, not subclassed\nVALUE = 1\n"
+    _write(
+        plugs_dir / "importer" / "importer.py",
+        "from fincli.plugs.base import FinPlug  # imported, not subclassed\nVALUE = 1\n",
     )
     assert load_all() == []
 
 
 def test_one_bad_plug_never_hides_the_others(plugs_dir, plug_factory):
     plug_factory(plugs_dir, name="good", class_name="Good", plug_type="APP")
-    (plugs_dir / "bad.py").write_text("def (:\n")  # syntax error
+    _write(plugs_dir / "bad" / "bad.py", "def (:\n")  # syntax error
     assert [lp.name for lp in load_all()] == ["good"]
+
+
+# --------------------------------------------------------------------------- #
+# flat plugs from an older Fin
+# --------------------------------------------------------------------------- #
+def test_a_flat_plug_file_moves_into_its_folder(plugs_dir):
+    (plugs_dir / "laravel.py").write_text(SOURCE.format(name="laravel"))
+    [lp] = load_all()
+    assert lp.path == plug_file("laravel") == plugs_dir / "laravel" / "laravel.py"
+    assert not (plugs_dir / "laravel.py").exists()
+
+
+def test_load_by_name_moves_flat_plugs_too(plugs_dir):
+    (plugs_dir / "laravel.py").write_text(SOURCE.format(name="laravel"))
+    assert load_by_name("laravel").path == plugs_dir / "laravel" / "laravel.py"
+
+
+def test_a_flat_link_to_a_checkout_file_becomes_a_folder_link(tmp_path, plugs_dir):
+    """The old dev_link.py linked files; the new layout links the folder."""
+    checkout = tmp_path / "fin-plugs" / "plugs" / "redis"
+    target = _write(checkout / "redis.py", SOURCE.format(name="redis"))
+    (checkout / "README.md").write_text("docs\n")
+    (plugs_dir / "redis.py").symlink_to(target)
+    [lp] = load_all()
+    folder = plugs_dir / "redis"
+    assert folder.is_symlink() and folder.resolve() == checkout.resolve()
+    assert (folder / "README.md").read_text() == "docs\n"
+    assert lp.path == folder / "redis.py"
+    assert target.read_text() == SOURCE.format(name="redis")  # checkout untouched
+
+
+def test_any_other_flat_link_moves_into_a_folder_as_a_link(tmp_path, plugs_dir):
+    target = _write(tmp_path / "elsewhere" / "mine.py", SOURCE.format(name="redis"))
+    (plugs_dir / "redis.py").symlink_to(target)
+    load_all()
+    moved = plugs_dir / "redis" / "redis.py"
+    assert moved.is_symlink() and moved.resolve() == target.resolve()
+    assert not (plugs_dir / "redis").is_symlink()
+
+
+def test_a_flat_file_next_to_its_folder_is_left_alone(plugs_dir, plug_factory):
+    plug_factory(plugs_dir, name="redis", class_name="Redis", plug_type="ASSET")
+    (plugs_dir / "redis.py").write_text(SOURCE.format(name="old"))
+    assert [lp.path for lp in load_all()] == [plugs_dir / "redis" / "redis.py"]
+    assert (plugs_dir / "redis.py").exists()
+
+
+def test_a_linked_plugs_dir_is_never_rearranged(tmp_path, monkeypatch):
+    real = tmp_path / "checkout"
+    _write(real / "laravel.py", SOURCE.format(name="laravel"))
+    link = tmp_path / "plugs"
+    link.symlink_to(real)
+    migrate_flat_plugs(link)
+    assert (real / "laravel.py").is_file() and not (real / "laravel").exists()
