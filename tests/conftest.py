@@ -193,7 +193,7 @@ def write_plug(
     description: str = "",
     body_extra: str = "",
 ) -> Path:
-    """Write a minimal flat FinPlug file ``plugs_dir/<name>.py``.
+    """Write a minimal FinPlug as ``plugs_dir/<name>/<name>.py``.
 
     Returns the file path.
     """
@@ -205,10 +205,11 @@ def write_plug(
         description=description,
         body_extra=body_extra,
     )
-    plugs_dir.mkdir(parents=True, exist_ok=True)
-    flat = plugs_dir / f"{name}.py"
-    flat.write_text(source, encoding="utf-8")
-    return flat
+    folder = plugs_dir / name
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.py"
+    path.write_text(source, encoding="utf-8")
+    return path
 
 
 def plug_source(

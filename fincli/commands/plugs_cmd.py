@@ -154,15 +154,17 @@ def _list(registry: Registry) -> int:
 
 
 def _info(registry: Registry, name: str | None, version: str | None) -> int:
-    """A plug's install details (when installed) and its registry docs.
+    """A plug's install details (when installed) and its docs.
 
-    The docs shown are those of *version*, else of the installed version,
-    else of the registry's latest. A plug that is installed but unknown to
-    the registry (a local or git plug), or a registry that can't be reached,
-    still shows the install details.
+    For the installed version (no *version*, or the installed one) the docs
+    come from disk: the README in the plug's folder (written at install
+    time, or a dev-linked checkout's own), with the env / commands /
+    containers tables built from the installed plug itself, so ``info``
+    works offline. A registry plug installed before READMEs were saved has
+    its README fetched once and saved. Any other version, or a plug that is
+    not installed, is read from the registry.
     """
-    from fincli.core.errors import FinError, NotFound
-    from fincli.plugs import catalog
+    from fincli.core.errors import NotFound
 
     if not name:
         error("Usage: fin plugs info <name> [--version=X]", title="Invalid Argument")
@@ -172,33 +174,81 @@ def _info(registry: Registry, name: str | None, version: str | None) -> int:
     except NotFound:
         record = None
 
-    wanted = version or (record.version if record else None)
-    try:
-        remote = catalog.fetch_plug_docs(name, wanted)
-    except NotFound as exc:
-        if record is None:
-            raise
-        if version is not None:
-            raise  # an explicit version that the registry doesn't have
-        remote, reason = None, str(exc)
-    except FinError as exc:
-        if record is None:
-            raise
-        remote, reason = None, exc.message
-
-    if record is not None:
+    if record is not None and version in (None, record.version):
         _print_installed(registry, record)
-    if remote is None:
-        hint(f"No registry docs: {reason}")
-        return EXIT_OK
+        _info_installed(registry, record)
+    else:
+        _info_registry(name, version, installed=record)
+    return EXIT_OK
+
+
+def _info_installed(registry: Registry, record) -> None:
+    """Docs of the installed version, from disk (see :func:`_info`)."""
+    from pathlib import Path
+
+    from fincli.core.errors import FinError, NotFound
+    from fincli.plugs import catalog, docs
+    from fincli.plugs.loader import load_plug_file
+
+    path = Path(record.path)
+    lp = load_plug_file(path)
+    manifest = docs.describe(lp.instance) if lp is not None else {}
+    readme = docs.local(record.name, path)
+    kind, location = registry.source(record.name)
+    dev = docs.is_dev_link(path)
+    published = kind == "catalog" and not dev
+    missing = None
+    if readme is None:
+        if dev:
+            missing = f"no README.md beside {path.resolve()}"
+        elif kind == "git":
+            missing = f"the repo ({location}) has no README.md for it"
+        else:
+            try:
+                remote = catalog.fetch_plug_docs(record.name, record.version)
+            except NotFound:
+                published = False
+                missing = "this version is not in the plug registry"
+            except FinError as exc:
+                missing = exc.message
+            else:
+                d = remote["docs"]
+                if d is None:
+                    missing = "this version was published without docs"
+                else:
+                    readme = {k: d[k] for k in ("title", "summary", "markdown")}
+                    docs.save(
+                        path,
+                        docs.render_readme(d["title"], d["summary"], d["markdown"]),
+                    )
+    _print_docs(
+        record.name,
+        record.version,
+        readme,
+        manifest,
+        installed=record,
+        pinned=False,
+        docs_url=published,
+        missing=missing,
+    )
+
+
+def _info_registry(name: str, version: str | None, *, installed) -> None:
+    """Docs of a registry version: not installed, or another version."""
+    from fincli.plugs import catalog
+
+    remote = catalog.fetch_plug_docs(name, version)
+    d = remote["docs"]
     _print_docs(
         name,
         remote["version"],
-        remote["docs"],
-        installed=record,
-        pinned=wanted is not None,
+        None if d is None else {k: d[k] for k in ("title", "summary", "markdown")},
+        {} if d is None else d["manifest"],
+        installed=installed,
+        pinned=version is not None,
+        docs_url=True,
+        missing=None if d is not None else "this version was published without docs",
     )
-    return EXIT_OK
 
 
 def _print_installed(registry: Registry, r) -> None:
@@ -239,8 +289,17 @@ def _terminal_markdown(markdown: str) -> str:
 
 
 def _print_docs(
-    name: str, version: str, docs: dict | None, *, installed, pinned: bool
+    name: str,
+    version: str,
+    readme: dict | None,
+    manifest: dict,
+    *,
+    installed,
+    pinned: bool,
+    docs_url: bool,
+    missing: str | None,
 ) -> None:
+    """One version's README, then its env / commands / containers tables."""
     from rich.markdown import Markdown
     from rich.rule import Rule
     from rich.table import Table
@@ -248,20 +307,18 @@ def _print_docs(
     from fincli.plugs import catalog
 
     console.print()
-    if docs is None:
-        console.print(Rule(f"{name} {version}", style="cyan"))
-        info(f"{name} {version} was published without docs.")
-        return
-    title = f"{docs['title']} · {version}"
+    title = f"{(readme or {}).get('title') or name} · {version}"
     if installed is not None and installed.version != version:
         title += f" (installed: {installed.version})"
     console.print(Rule(f"[bold]{title}[/bold]", style="cyan"))
-    if docs["summary"]:
-        console.print(f"[italic]{docs['summary']}[/italic]")
-    if docs["markdown"].strip():
-        console.print(Markdown(_terminal_markdown(docs["markdown"])))
+    if readme is None:
+        info(f"No docs: {missing or 'none published'}.")
+    else:
+        if readme["summary"]:
+            console.print(f"[italic]{readme['summary']}[/italic]")
+        if readme["markdown"].strip():
+            console.print(Markdown(_terminal_markdown(readme["markdown"])))
 
-    manifest = docs["manifest"]
     env = [v for v in manifest.get("env") or [] if isinstance(v, dict)]
     if env:
         table = Table(
@@ -320,7 +377,8 @@ def _print_docs(
     if installed is None:
         pin = f" --version={version}" if pinned else ""
         hint(f"Install with: fin plugs install {name}{pin}")
-    hint(f"Docs: {catalog.docs_page_url(name, version)}")
+    if docs_url:
+        hint(f"Docs: {catalog.docs_page_url(name, version)}")
 
 
 def _search(registry: Registry, query: str | None) -> int:

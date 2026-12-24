@@ -267,7 +267,7 @@ delegated to a plug.
 | Command | Description |
 | ------- | ----------- |
 | `fin plugs list` (alias `ls`) | List installed plugs and their commands. |
-| `fin plugs info <name> [--version=X]` | Show a plug's docs from the registry — overview, usage, environment variables, commands and containers — for the installed version (or the latest, or X). An installed plug also shows its path and the versions `rollback` can restore; this part works offline. |
+| `fin plugs info <name> [--version=X]` | Show a plug's docs — overview, usage, environment variables, commands and containers. For the installed version this works offline: the README saved at install time, with the tables read from the installed plug, plus its path and the versions `rollback` can restore. Another version (X), or a plug that isn't installed, is read from the registry. |
 | `fin plugs search <query>` | Search the remote plug catalog by name/description: latest version, every installable version, and whether an update is available. |
 | `fin plugs install <name\|git-url> [--version=X]` | Install a plug by catalog name — the latest, or a specific version (`fin plugs install redis --version=8.12.2`) — or from a git URL whose repo holds exactly one plug folder, `<name>/<name>.py` at its root or `plugs/<name>/<name>.py` (flat `<name>.py` files are rejected). Refuses if already installed — use `update`, or `uninstall` first. |
 | `fin plugs update [name] [--version=X]` | Update a plug to the latest catalog version, or move it to version X (up or down). With no name, updates every installed catalog plug (git-installed and local plugs are skipped). |
@@ -451,12 +451,15 @@ The first match wins. Plug lookup is lazy and de-duplicated by plug name.
 
 ## Writing a plug
 
-A plug is a single Python file in the plugs directory; its type is declared
-by the class's `plug_type` attribute, not by where the file sits:
+A plug is a folder in the plugs directory holding one Python file and its
+docs; its type is declared by the class's `plug_type` attribute, not by where
+the file sits:
 
 ```
 <PLUGS_DIR>/
-  <name>.py                   # one FinPlug subclass; filename == plug name
+  <name>/
+    <name>.py                 # one FinPlug subclass; folder == file == plug name
+    README.md                 # its docs, shown by `fin plugs info` (optional)
 ```
 
 `PLUGS_DIR` is fixed at `~/.fin/plugs` (it moves with `FIN_DATA_DIR`). The loader
@@ -466,7 +469,7 @@ effectively alphabetical by class name — so define one plug class per file.
 A git repo installed with `fin plugs install <git-url>` holds the plug in its
 own folder — `<name>/<name>.py` (with its `README.md`) at the repo root or
 under `plugs/`, the folder named after the plug — and exactly one such folder;
-it is installed flat as `PLUGS_DIR/<name>.py`. A single file with two
+it is installed as `PLUGS_DIR/<name>/`, README included. A single file with two
 subclasses still passes. The loader instantiates the class and
 calls `setup()`. A bad plug logs a warning and is skipped — it never crashes
 Fin.
@@ -491,9 +494,12 @@ version no longer shows up in search or as the latest, but `--version` still
 installs it. Whenever `update` or
 `rollback` replaces a plug, the old file is kept in `~/.fin/plug-history/<name>/`
 (the last 10 per plug), which is what a plain `fin plugs rollback <name>`
-restores. If `~/.fin/plugs` is a symlink to a fin-plugs checkout (the
-development setup), `update` and `rollback` refuse to overwrite it — switch
-versions with git there instead.
+restores. The plug's `README.md` sits in its folder and moves with it
+(replaced on update, restored on rollback), so `fin plugs info` works offline.
+Plugs installed by an older Fin as flat `~/.fin/plugs/<name>.py` files are
+moved into their folders automatically. If `~/.fin/plugs`, or a plug folder in
+it, is a symlink to a fin-plugs checkout (the development setup), `update` and
+`rollback` refuse to overwrite it — switch versions with git there instead.
 
 **Plugs are declarative.** A plug returns `ContainerSpec` / `PlugCommand`
 objects and asks `PlugContext` to exec inside a running container — it must never
@@ -658,7 +664,7 @@ and exits with code `2`.
 that aren't installed and offers to install them from the catalog; declining
 (or a failed install) aborts with the manual `fin plugs install <name>`
 commands to run. Check what's installed with `fin plugs list`
-(`~/.fin/plugs/<name>.py`).
+(`~/.fin/plugs/<name>/<name>.py`).
 
 **The `fin` command isn't found** — the installer warns if its chosen bin
 directory isn't on your `PATH`. Add it, e.g. `export PATH="$HOME/.local/bin:$PATH"`.

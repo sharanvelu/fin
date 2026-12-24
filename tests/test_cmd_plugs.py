@@ -96,7 +96,7 @@ def test_plugs_info(populated_plugs, fake_registry, capsys):
     assert pc.plugs(["info", "laravel"]) == EXIT_OK
     out = _out(capsys)
     assert "laravel" in out and "installed" in out
-    assert "No registry docs" in out
+    assert "not in the plug registry" in out
 
 
 def test_plugs_info_requires_name(populated_plugs):
@@ -244,8 +244,13 @@ def test_plugs_install_from_catalog(populated_plugs, monkeypatch):
             name=name, class_name="Redis", plug_type="ASSET"
         ),
     )
+    monkeypatch.setattr(
+        catalog,
+        "fetch_plug_docs",
+        lambda name, version=None: {"version": version, "docs": None},
+    )
     assert pc.plugs(["install", "redis"]) == EXIT_OK
-    assert (populated_plugs / "redis.py").is_file()
+    assert (populated_plugs / "redis" / "redis.py").is_file()
 
 
 def test_plugs_install_unknown_raises(populated_plugs, monkeypatch):
@@ -266,7 +271,7 @@ def test_plugs_uninstall_requires_name(populated_plugs):
 def test_plugs_uninstall_removes(populated_plugs):
     assert pc.plugs(["uninstall", "mysql"]) == EXIT_OK
     # The mysql plug file should be gone now.
-    assert not (populated_plugs / "mysql.py").exists()
+    assert not (populated_plugs / "mysql").exists()
 
 
 def test_plugs_unknown_subcommand(populated_plugs):

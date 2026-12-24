@@ -41,9 +41,10 @@ fincli/
   agents/                 `fin agents` content: per-agent instruction-file renderers + installer
   plugs/
     base.py               FinPlug, ContainerSpec, PlugCommand, PlugType
-    loader.py             importlib discovery of flat PLUGS_DIR/<name>.py files
+    loader.py             importlib discovery of PLUGS_DIR/<name>/<name>.py plug folders (moves old flat files in)
     registry.py           SQLite cache (~/.fin/registry.db) + install/update/rollback/uninstall/search ops
     catalog.py            plug registry API client (search, versions, sha256-verified downloads, per-version docs, over HTTPS)
+    docs.py               the README in each plug folder + env/commands/containers built from a plug, for `fin plugs info`
     context.py            PlugContext.exec(...) inside primary container
   commands/               reserved system commands (@reserved decorator)
 tests/                    pytest suite + conftest fixtures
@@ -52,11 +53,11 @@ tests/                    pytest suite + conftest fixtures
 At runtime plugs load from `PLUGS_DIR`, which is fixed at `~/.fin/plugs` (it moves
 with `FIN_DATA_DIR`). Plug source is **not in this repo** — it lives in the
 separate [fin-plugs](https://github.com/sharanvelu/fin-plugs) repo. Users install
-plugs with `fin plugs install <name>`. That repo keeps one folder per plug
-(`plugs/<name>/<name>.py` + `README.md`, its docs), while `PLUGS_DIR` stays
-flat: for development, run `python3 scripts/dev_link.py` in the fin-plugs
-checkout, which symlinks each plug file into `~/.fin/plugs` (rerun after adding
-a plug). `update`/`rollback` refuse to write through those symlinks. (This
+plugs with `fin plugs install <name>`. Both that repo and `PLUGS_DIR` keep one
+folder per plug, `<name>/<name>.py` + `README.md` (its docs). For development,
+run `python3 scripts/dev_link.py` in the fin-plugs checkout, which symlinks
+each plug folder into `~/.fin/plugs` (rerun after adding a plug).
+`update`/`rollback` refuse to write through those symlinks. (This
 keeps the tool binary/install immutable while plugs live in the writable user
 data dir.)
 
@@ -107,7 +108,7 @@ data dir.)
 Add a plug when behaviour is app- or service-specific; add a reserved command
 when it's a core Fin capability. To add a plug:
 
-1. Create `<PLUGS_DIR>/<name>.py` with one class subclassing `FinPlug` (set
+1. Create `<PLUGS_DIR>/<name>/<name>.py` with one class subclassing `FinPlug` (set
    `name`, `version`, `plug_type`, `description`). The declared `plug_type`
    decides whether it's APP/ASSET/GLOBAL — never the file's location.
 2. APP plugs implement `primary_spec(env) -> ContainerSpec`; ASSET plugs
@@ -162,8 +163,8 @@ plugs directory. Key fixtures in `tests/conftest.py`:
   `get_docker().client` returns the mock; returns it for assertions.
 - `make_fake_container` / `make_fake_image` (also as `fake_container` /
   `fake_image` fixtures) — build SDK-shaped mocks.
-- `write_plug` / `plug_factory` — write a minimal flat `<name>.py` `FinPlug`
-  file into a temp `PLUGS_DIR`.
+- `write_plug` / `plug_factory` — write a minimal `<name>/<name>.py` `FinPlug`
+  plug folder into a temp `PLUGS_DIR`.
 
 ## Gotchas
 
@@ -180,7 +181,9 @@ plugs directory. Key fixtures in `tests/conftest.py`:
 - **`ProjectEnv` reads the real cwd.** `ProjectEnv.load()` parses `.env` from
   `Path.cwd()`; pass an explicit `cwd=` in tests. Process env (`FIN_*`,
   `DB_*`, `REDIS_*`) overrides the file.
-- **Plug discovery scans flat `<name>.py` files** directly under PLUGS_DIR;
+- **Plug discovery scans `<name>/<name>.py` folders** under PLUGS_DIR (other
+  files in a folder, like its `README.md`, are never imported; a flat
+  `<name>.py` from an older Fin is moved into its folder on first load);
   the plug's declared `plug_type` decides its type. Only `FinPlug`
   subclasses defined in the module count. A broken plug warns and is skipped, it
   doesn't crash the run — so a "missing" plug is often an import error in a

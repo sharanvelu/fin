@@ -29,8 +29,11 @@ still installs it.
 
 A version may carry **docs**: the plug's ``README.md`` (title, summary and a
 Markdown body) and a ``manifest`` generated from the plug (env vars,
-commands, containers), immutable with the version. ``fin plugs info`` shows
-them (:func:`fetch_plug_docs`); the docs site renders the same data.
+commands, containers), immutable with the version; the docs site renders
+them. Fin writes the installed version's README into the plug's folder at
+install/update time (:mod:`fincli.plugs.docs`), so ``fin plugs info`` calls :func:`fetch_plug_docs`
+only for other versions, or once for a plug installed before READMEs were
+saved.
 
 The rest of Fin only uses :func:`fetch_catalog_document`, :func:`find_entry`,
 :func:`available_versions`, :func:`latest_version`, :func:`search_catalog`,

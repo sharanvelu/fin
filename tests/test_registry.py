@@ -136,14 +136,27 @@ def test_uninstall_removes_file_and_resyncs(registry):
         registry.get("redis", refresh=False)
 
 
-def test_uninstall_removes_flat_file(registry, plug_factory):
-    plug_factory(
+def test_uninstall_removes_the_plug_folder(registry, plug_factory):
+    path = plug_factory(
         Config.PLUGS_DIR, name="flatty", class_name="Flatty", plug_type="GLOBAL"
     )
+    (path.parent / "README.md").write_text("docs\n")
     registry.sync()
-    path = registry.uninstall("flatty")
-    assert path == Config.PLUGS_DIR / "flatty.py"
-    assert not path.exists()
+    assert registry.uninstall("flatty") == Config.PLUGS_DIR / "flatty" / "flatty.py"
+    assert not (Config.PLUGS_DIR / "flatty").exists()
+
+
+def test_uninstall_of_a_linked_folder_removes_only_the_link(
+    registry, plug_factory, tmp_path
+):
+    source = plug_factory(
+        tmp_path / "checkout", name="dev", class_name="Dev", plug_type="GLOBAL"
+    )
+    (Config.PLUGS_DIR / "dev").symlink_to(source.parent, target_is_directory=True)
+    registry.sync()
+    registry.uninstall("dev")
+    assert not (Config.PLUGS_DIR / "dev").exists()
+    assert source.is_file()
 
 
 # --------------------------------------------------------------------------- #
@@ -163,8 +176,13 @@ def test_install_from_catalog_writes_flat_file(registry, monkeypatch):
         "fetch_plug_source",
         lambda name, version=None, **_: _catalog_source(name=name),
     )
+    monkeypatch.setattr(
+        catalog,
+        "fetch_plug_docs",
+        lambda name, version=None: {"version": version, "docs": None},
+    )
     dest = registry.install("postgres")
-    assert dest == Config.PLUGS_DIR / "postgres.py"
+    assert dest == Config.PLUGS_DIR / "postgres" / "postgres.py"
     assert dest.is_file()
     record = registry.get("postgres")
     assert record.plug_type == "ASSET"
@@ -182,7 +200,7 @@ def test_install_from_catalog_rejects_invalid_source(registry, monkeypatch):
     with pytest.raises(FinError) as exc:
         registry.install("postgres")
     assert exc.value.title == "Invalid Plug"
-    assert not (Config.PLUGS_DIR / "postgres.py").exists()
+    assert not (Config.PLUGS_DIR / "postgres").exists()
 
 
 def test_install_from_catalog_rejects_name_mismatch(registry, monkeypatch):
@@ -198,7 +216,7 @@ def test_install_from_catalog_rejects_name_mismatch(registry, monkeypatch):
     with pytest.raises(FinError) as exc:
         registry.install("postgres")
     assert exc.value.title == "Invalid Plug"
-    assert not (Config.PLUGS_DIR / "postgres.py").exists()
+    assert not (Config.PLUGS_DIR / "postgres").exists()
 
 
 def test_install_from_catalog_refuses_already_installed(registry, monkeypatch):
@@ -272,7 +290,7 @@ def test_install_from_git_single_plug(registry, tmp_path):
         },
     )
     dest = registry.install("ignored", repo_url=str(repo))
-    assert dest == Config.PLUGS_DIR / "memcached.py"
+    assert dest == Config.PLUGS_DIR / "memcached" / "memcached.py"
     assert registry.get("memcached").plug_type == "ASSET"
 
 
@@ -282,7 +300,7 @@ def test_install_from_git_plug_folder_at_repo_root(registry, tmp_path):
         {"memcached/memcached.py": _catalog_source(name="memcached", class_name="Mc")},
     )
     dest = registry.install("ignored", repo_url=str(repo))
-    assert dest == Config.PLUGS_DIR / "memcached.py"
+    assert dest == Config.PLUGS_DIR / "memcached" / "memcached.py"
 
 
 @pytest.mark.parametrize("path", ["memcached.py", "plugs/memcached.py"])
@@ -295,7 +313,7 @@ def test_install_from_git_rejects_the_flat_layout(registry, tmp_path, path):
         registry.install("ignored", repo_url=str(repo))
     assert exc.value.title == "Invalid Plug"
     assert "no longer supported" in exc.value.message
-    assert not (Config.PLUGS_DIR / "memcached.py").exists()
+    assert not (Config.PLUGS_DIR / "memcached").exists()
 
 
 def test_install_from_git_rejects_a_misnamed_folder(registry, tmp_path):

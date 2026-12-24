@@ -8,7 +8,7 @@ The values are intentionally centralised so they can be changed in one place.
 Plugs live under ``DATA_DIR/plugs`` (``~/.fin/plugs``) — a stable, writable,
 per-user location, so a compiled binary can load user-installed plugs from the
 host rather than from inside the bundle. For development, link a fin-plugs
-checkout's plugs there: ``python3 scripts/dev_link.py`` in that checkout.
+checkout's plug folders there: ``python3 scripts/dev_link.py`` in that checkout.
 """
 
 from __future__ import annotations
@@ -38,12 +38,12 @@ class Config:
     #: Per-user data directory for Fin (config, sqlite registry, certs, plugs).
     DATA_DIR: Path = _env_path("FIN_DATA_DIR", Path.home() / ".fin")
 
-    #: Directory holding the plugs, one flat ``<name>.py`` file per plug.
+    #: Directory holding the plugs, one folder per plug: ``<name>/<name>.py``
+    #: and its ``README.md`` (the fin-plugs repo's shape).
     #: Fixed under DATA_DIR (``~/.fin/plugs``) — a stable host location so a
     #: compiled binary loads user-installed plugs from disk rather than from
     #: inside the bundle. For development, fin-plugs'
-    #: ``scripts/dev_link.py`` symlinks each of its ``plugs/<name>/<name>.py``
-    #: files in here.
+    #: ``scripts/dev_link.py`` symlinks each of its plug folders in here.
     PLUGS_DIR: Path = DATA_DIR / "plugs"
 
     #: SQLite registry caching installed-plug metadata for fast lookup.
