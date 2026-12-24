@@ -125,10 +125,11 @@ the only place that produces terminal output, and all Docker work goes through
   `ContainerSpec`, `PortMapping`, `VolumeMount`, `PlugCommand`, plus the
   `PlugType` enum (`APP`/`ASSET`/`GLOBAL`).
 - **`loader.py`** — `importlib`-based discovery over the plug folders
-  (`PLUGS_DIR/<name>/<name>.py`; nothing else in a folder is imported, and a
-  flat `<name>.py` from an older Fin is first moved into its folder — a flat
-  symlink to a checkout's `<name>/<name>.py` becomes a link to that folder;
-  never inside a symlinked `PLUGS_DIR`); imports each file, picks a `FinPlug` subclass
+  (`PLUGS_DIR/<name>/<name>.py`; nothing else in a folder is imported). A
+  flat `<name>.py` from an older Fin is first moved into its folder
+  (`migrate_flat_plugs`; a flat symlink to a checkout's `<name>/<name>.py`
+  becomes a link to that folder; skipped when `PLUGS_DIR` itself is a
+  symlink). It imports each file, picks a `FinPlug` subclass
   (if a file defines several, the pick is effectively alphabetical by class
   name — define one plug class per file), instantiates it, calls `setup()`,
   and degrades gracefully on failure.
@@ -137,8 +138,13 @@ the only place that produces terminal output, and all Docker work goes through
   history, and where each plug was installed from.
 - **`catalog.py`** — the plug registry client: searches plugs, lists their
   versions and downloads plug files (latest or a specific version, verified
-  against the published sha256) from the registry's public API over plain
-  HTTPS (`Config.PLUGS_REGISTRY_URL`).
+  against the published sha256), and fetches a version's docs
+  (`fetch_plug_docs`), from the registry's public API over plain HTTPS
+  (`Config.PLUGS_REGISTRY_URL`).
+- **`docs.py`** — the plug README beside each installed plug
+  (`PLUGS_DIR/<name>/README.md`): parse/render its frontmatter, read/write/
+  clear it, and `describe(plug)`, which builds the env / commands /
+  containers tables `fin plugs info` shows (§7).
 - **`context.py`** — `PlugContext`, the execution context handed to plug command
   handlers; exposes `exec(...)` to run inside the primary container. Pass
   `interactive=True` for commands that open a session the user types into
@@ -375,8 +381,8 @@ resolves, so pinned installs keep working.
   would otherwise keep loading the old code.
 - `update`/`rollback` refuse to write through a symlink — `PLUGS_DIR` itself,
   a plug folder (fin-plugs' `scripts/dev_link.py` links each one) or a plug
-  file:
-  that is a development checkout, whose tracked files Fin must not overwrite.
+  file: that is a development checkout, whose tracked files Fin must not
+  overwrite.
   `update_all` skips such plugs; `uninstall` removes only the link.
 - Docs are immutable per version, so the installed version's README lives in
   the plug folder (`PLUGS_DIR/<name>/README.md`; `fincli/plugs/docs.py`),
@@ -492,7 +498,7 @@ Fin is delivered two ways, and a full install always has **two parts**: the
   `pyproject.toml` and the repo-root `fin` bash launcher both run the module
   against system Python — no freezing step.
 
-**Plugs are never bundled.** They stay uncompiled `.py` files directly under
+**Plugs are never bundled.** They stay uncompiled `.py` files under
 `~/.fin/plugs` (one `<name>/<name>.py` folder per plug) and are imported at
 runtime by the loader (§7), regardless of whether Fin itself is the binary or
 the source. Users install them with `fin plugs install <name>`; developers

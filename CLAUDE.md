@@ -21,7 +21,8 @@ touch Docker themselves — Fin's orchestrator does that on their behalf.
 - **No virtualenv** — from source, Fin runs against system Python with `--user`
   packages. End users instead install a prebuilt PyInstaller binary (embeds its
   own interpreter; no host Python) — built by `packaging/build.sh`, installed by
-  `install.sh`. Plugs are never bundled: they live as `.py` in `~/.fin/plugs`.
+  `install.sh`. Plugs are never bundled: they live in `~/.fin/plugs` as
+  `<name>/<name>.py` folders (with their `README.md`).
 - **Errors render, never crash.** Raise `FinError`/`DockerUnavailable`/`NotFound`;
   `@handle_errors` renders Rich panels. Exit codes: `0` ok, `1` user error, `2`
   system/Docker error.

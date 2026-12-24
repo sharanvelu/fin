@@ -168,7 +168,7 @@ def _catalog_source(name="postgres", class_name="Postgres", plug_type="ASSET"):
     return plug_source(name=name, class_name=class_name, plug_type=plug_type)
 
 
-def test_install_from_catalog_writes_flat_file(registry, monkeypatch):
+def test_install_from_catalog_writes_the_plug_folder(registry, monkeypatch):
     from fincli.plugs import catalog
 
     monkeypatch.setattr(

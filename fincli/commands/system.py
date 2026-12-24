@@ -87,7 +87,7 @@ def _ensure_plugs_installed(env: ProjectEnv, app_plug_name: str) -> None:
     console.print()
     info(
         "You can also manage or install plugs with [bold]fin plugs "
-        "<action>[/bold] (list | info | search | install | uninstall)."
+        "<action>[/bold] (list | info | search | install | update | rollback | uninstall)."
     )
     console.print()
 

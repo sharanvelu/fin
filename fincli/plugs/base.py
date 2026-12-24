@@ -161,7 +161,7 @@ class FinPlug:
 
     # --- introspection ------------------------------------------------------
     def info(self) -> dict[str, Any]:
-        """Return a serialisable summary used by ``fin plugs info``."""
+        """Return a serialisable summary (cached by the registry for ``fin plugs list``/``info``)."""
         cmds = list(self.commands().keys())
         return {
             "name": self.name,

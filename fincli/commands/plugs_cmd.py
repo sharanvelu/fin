@@ -1,7 +1,8 @@
 """Plug management commands: ``fin plugs list|info|search|install|update|rollback|uninstall``.
 
-``info`` shows a plug's registry docs (README, env vars, commands,
-containers) for any version, installed or not, plus its install details.
+``info`` shows a plug's docs (README, env vars, commands, containers): the
+installed version's from disk (offline), any other version's, or a plug that
+is not installed, from the registry; plus its install details.
 """
 
 from __future__ import annotations
@@ -24,12 +25,12 @@ from fincli.ui.console import console, error, hint, info, success
         (
             "info <name>",
             "Show a plug's docs (env vars, commands, containers) and install "
-            "details; installed or not (--version for another version).",
+            "details; offline when installed (--version for another version).",
         ),
-        ("search <query>", "Search the remote plug catalog (with available versions)."),
+        ("search <query>", "Search the plug registry (with available versions)."),
         (
             "install <name|git-url>",
-            "Install a plug from the catalog (latest, or --version) or a git repo.",
+            "Install a plug from the registry (latest, or --version) or a git repo.",
         ),
         (
             "update [name]",
@@ -39,7 +40,7 @@ from fincli.ui.console import console, error, hint, info, success
             "rollback <name>",
             "Restore the plug's previous version (or install --version).",
         ),
-        ("uninstall <name>", "Remove an installed plug."),
+        ("uninstall <name>", "Remove an installed plug (its folder)."),
     ),
     options=(
         (

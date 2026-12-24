@@ -155,8 +155,9 @@ else
 fi
 
 # --- plugs directory ----------------------------------------------------------
-# Plugs live in ~/.fin/plugs as flat <name>.py files. They are NOT part of the
-# binary; install them with `fin plugs install <name>`.
+# Plugs live in ~/.fin/plugs, one <name>/<name>.py folder (+ README.md) per
+# plug. They are NOT part of the binary; install them with
+# `fin plugs install <name>`.
 mkdir -p "$FIN_DATA_DIR/plugs"
 
 # --- PATH hint --------------------------------------------------------------

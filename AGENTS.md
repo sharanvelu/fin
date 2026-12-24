@@ -110,7 +110,9 @@ when it's a core Fin capability. To add a plug:
 
 1. Create `<PLUGS_DIR>/<name>/<name>.py` with one class subclassing `FinPlug` (set
    `name`, `version`, `plug_type`, `description`). The declared `plug_type`
-   decides whether it's APP/ASSET/GLOBAL — never the file's location.
+   decides whether it's APP/ASSET/GLOBAL — never the file's location. An
+   optional `README.md` beside it (frontmatter `title` + `summary`, then
+   Markdown) is what `fin plugs info` shows.
 2. APP plugs implement `primary_spec(env) -> ContainerSpec`; ASSET plugs
    implement `asset_specs(env) -> list[ContainerSpec]` with a fixed
    `container_name`. Add `commands()` returning `{name: PlugCommand(...)}`.
@@ -120,7 +122,7 @@ when it's a core Fin capability. To add a plug:
    `ContainerSpec` (Debian defaults; override `cert_dir` / `cert_update_cmd` for
    other bases). The orchestrator installs them on every `fin up`.
 5. `fin plugs list` re-syncs the SQLite registry from disk. See
-   `plugs/laravel.py` and `plugs/mysql.py` in the fin-plugs repo for full
+   `plugs/laravel/laravel.py` and `plugs/mysql/mysql.py` in the fin-plugs repo for full
    examples.
 
 ## The env-spec validation pattern

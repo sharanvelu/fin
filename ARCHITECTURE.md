@@ -76,7 +76,7 @@ fin up                     (in a project dir)
   ├─ resolver: "up" is reserved → run commands/system.up
   │
   └─ commands/system.up  (reads info from the plug; never lets it act)
-        ├─ offer to install any missing FIN_APP/FIN_PLUGS plugs from the catalog
+        ├─ offer to install any missing FIN_APP/FIN_PLUGS plugs from the registry
         ├─ load the FIN_APP plug, validate its env_spec  (all errors at once)
         ├─ core/images.prefetch_images(...)  → resolve all specs first, then pull
         │     every missing image concurrently (proxy + assets + primary)
